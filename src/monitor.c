@@ -40,9 +40,13 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 		goto end;
 	epevent.data.u64 = (uint64_t)(slot->gen + 1) << 32 | (uint32_t)fd;
 	slot->wd = 0;
+	if (on_event == 0)
+		epevent.events = OCTOPUS_EVENT_READ;
 	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1) {
 		if (errno != EPERM)
 			goto end;
+		if (on_event == 0)
+			on_event = OCTOPUS_FILE_CHANGES;
 		slot->wd = octopus_watch_fd(poll, fd, on_event);
 		if (slot->wd == -1) {
 			slot->wd = 0;
@@ -51,7 +55,7 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 	}
 	slot->callback = callback;
 	slot->userdata = userdata;
-	slot->on_event = on_event;
+	slot->on_event = on_event ? on_event : OCTOPUS_EVENT_READ;
 	slot->kind = OCTOPUS_FD_USER;
 	slot->used = 1;
 	slot->gen++;
@@ -74,6 +78,9 @@ int octopus_monitor_modify(octopus_t *poll, int fd, uint32_t on_event)
 		goto end;
 	slot = &poll->fds.arr[fd];
 	epevent.data.u64 = (uint64_t)slot->gen << 32 | (uint32_t)fd;
+	if (on_event == 0)
+		on_event = slot->wd > 0 ? OCTOPUS_FILE_CHANGES : OCTOPUS_EVENT_READ;
+	epevent.events = on_event;
 	if (slot->wd > 0)
 		ret = octopus_watch_fd_modify(poll, fd, slot->wd, on_event);
 	else

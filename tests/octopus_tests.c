@@ -11,6 +11,7 @@
 #include "octopus.h"
 
 static int calls[256];
+static uint32_t last_events[256];
 static int order[16];
 static int norder;
 
@@ -27,31 +28,39 @@ static void chain_event(octopus_t *poll, void *userdata)
 	cr_assert(octopus_add_event(poll, count_event, (void *)7L) == 0);
 }
 
-static void count_fd(octopus_t *poll, int fd, void *userdata)
+static void count_fd(octopus_t *poll, int fd, uint32_t events,
+			void *userdata)
 {
 	char buf[64];
 
 	(void)poll;
 	(void)userdata;
 	calls[fd]++;
+	last_events[fd] = events;
 	(void)!read(fd, buf, sizeof(buf));
 }
 
-static void delete_self(octopus_t *poll, int fd, void *userdata)
+static void delete_self(octopus_t *poll, int fd, uint32_t events,
+			void *userdata)
 {
+	(void)events;
 	(void)userdata;
 	calls[fd]++;
 	cr_assert(octopus_monitor_delete(poll, fd) == 0);
 }
 
-static void delete_other(octopus_t *poll, int fd, void *userdata)
+static void delete_other(octopus_t *poll, int fd, uint32_t events,
+			void *userdata)
 {
+	(void)events;
 	calls[fd]++;
 	cr_assert(octopus_monitor_delete(poll, *(int *)userdata) == 0);
 }
 
-static void timer_cb(octopus_t *poll, int fd, void *userdata)
+static void timer_cb(octopus_t *poll, int fd, uint32_t events,
+			void *userdata)
 {
+	cr_assert(events == OCTOPUS_EVENT_READ);
 	int *fired = userdata;
 
 	if (++*fired == 3)
@@ -101,10 +110,12 @@ Test(octopus, monitor)
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[p[0]] == 0);
 	cr_assert(write(p[1], "x", 1) == 1);
 	cr_assert(octopus_wait(&poll, -1) == 0 && calls[p[0]] == 1);
+	cr_assert(last_events[p[0]] == OCTOPUS_EVENT_READ);
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[p[0]] == 1);
 	/* Hang-up is reported too (EPOLLIN|EPOLLHUP used to be ignored). */
 	close(p[1]);
 	cr_assert(octopus_wait(&poll, -1) == 0 && calls[p[0]] == 2);
+	cr_assert(last_events[p[0]] & OCTOPUS_EVENT_HANGUP);
 	cr_assert(octopus_monitor_delete(&poll, p[0]) == 0);
 	cr_assert(octopus_monitor_delete(&poll, p[0]) == -1);
 	cr_assert(octopus_monitor_delete(&poll, 12345) == -1);
@@ -220,8 +231,10 @@ Test(octopus, signal)
 	octopus_destroy(&poll);
 }
 
-static void process_cb(octopus_t *poll, int fd, void *userdata)
+static void process_cb(octopus_t *poll, int fd, uint32_t events,
+			void *userdata)
 {
+	(void)events;
 	siginfo_t info;
 
 	(void)poll;
@@ -277,11 +290,12 @@ Test(octopus, files)
 	memset(calls, 0, sizeof(calls));
 
 	/* epoll refuses regular files: inotify reports their changes. */
-	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, file,
-				   OCTOPUS_FILE_CHANGES) == 0);
+	/* 0: the default, OCTOPUS_FILE_CHANGES for a file. */
+	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, file, 0) == 0);
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[file] == 0);
 	cr_assert(write(file, "x", 1) == 1);
 	cr_assert(octopus_wait(&poll, 1000) == 0 && calls[file] == 1);
+	cr_assert(last_events[file] == OCTOPUS_FILE_MODIFY);
 	/* Reading it (count_fd does) is not a change. */
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[file] == 1);
 	/* Same inode twice: refused. */
@@ -347,6 +361,7 @@ Test(octopus, modify)
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[p[1]] == 0);
 	cr_assert(octopus_monitor_modify(&poll, p[1], OCTOPUS_EVENT_WRITE) == 0);
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[p[1]] == 1);
+	cr_assert(last_events[p[1]] == OCTOPUS_EVENT_WRITE);
 	cr_assert(octopus_monitor_modify(&poll, p[0], OCTOPUS_EVENT_READ) == -1);
 
 	/* A file: from attributes only to writes. */

@@ -11,6 +11,10 @@ clist and lvector checkouts in `~/clist` and `~/lvector` (override with
   directory, that epoll refuses, pass an `octopus_file_event` mask instead
   (inotify: `OCTOPUS_FILE_MODIFY | OCTOPUS_FILE_CREATE`...,
   `OCTOPUS_FILE_CHANGES` for any change), the callback runs on each event;
+- fd callbacks get what happened (`events`): `OCTOPUS_EVENT_READ`,
+  `WRITE`, `HANGUP`, `ERROR`... or the inotify mask for a file; an
+  `on_event` of 0 picks the default (`READ`, `OCTOPUS_FILE_CHANGES` for a
+  file); timers, signals and processes need none;
 - `octopus_monitor_modify` changes the events of a monitored fd or file
   (e.g. READ to WRITE while output is pending);
 - `octopus_add_watch` watches a path with an `octopus_file_event` mask, the callback
@@ -42,7 +46,8 @@ static void print_message(octopus_t *poll, void *userdata)
 	printf("All events have been processed !\n");
 }
 
-static void display_output(octopus_t *poll, int fd, void *userdata)
+static void display_output(octopus_t *poll, int fd, uint32_t events,
+			   void *userdata)
 {
 	ssize_t rd;
 	size_t total = 0;

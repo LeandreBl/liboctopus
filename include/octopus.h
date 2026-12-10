@@ -13,14 +13,25 @@
 
 typedef struct loctopus_s octopus_t;
 typedef void (*octopus_callback_t)(octopus_t *poll, void *userdata);
-typedef void (*octopus_fd_callback_t)(octopus_t *poll, int fd, void *userdata);
-typedef void (*octopus_delay_callback_t)(octopus_t *poll, int timerfd,
-					 void *userdata);
+/*
+ * events: what happened, octopus_event bits (OCTOPUS_EVENT_READ, _HANGUP...),
+ * or for a regular file or a directory the inotify event's mask
+ * (octopus_file_event bits).
+ */
+typedef void (*octopus_fd_callback_t)(octopus_t *poll, int fd,
+				      uint32_t events, void *userdata);
+/* A timer: events is always OCTOPUS_EVENT_READ. */
+typedef octopus_fd_callback_t octopus_delay_callback_t;
 
-/* For sockets, pipes, ttys, eventfd... (epoll). */
+/* For sockets, pipes, ttys, eventfd... (epoll), to combine with |. */
 enum octopus_event {
 	OCTOPUS_EVENT_READ = EPOLLIN,
 	OCTOPUS_EVENT_WRITE = EPOLLOUT,
+	OCTOPUS_EVENT_PRIORITY = EPOLLPRI, /* out-of-band data */
+	OCTOPUS_EVENT_PEER_CLOSED = EPOLLRDHUP, /* socket: peer shut writing */
+	/* Always reported, no need to ask for them */
+	OCTOPUS_EVENT_HANGUP = EPOLLHUP,
+	OCTOPUS_EVENT_ERROR = EPOLLERR,
 };
 
 /* For regular files and directories (inotify), to combine with |. */
@@ -153,9 +164,10 @@ int octopus_del_watch(octopus_t *poll, int wd);
 
 /*
  * Any fd: socket, pipe, tty, inotify, eventfd... with on_event an
- * octopus_event. For a regular file or a directory (that epoll refuses),
- * on_event is an octopus_file_event mask instead (OCTOPUS_FILE_CHANGES:
- * any change), callback runs once per inotify event.
+ * octopus_event mask. For a regular file or a directory (that epoll
+ * refuses), on_event is an octopus_file_event mask instead, callback runs
+ * once per inotify event. 0 picks the default: OCTOPUS_EVENT_READ, or
+ * OCTOPUS_FILE_CHANGES (any change) for a file or a directory.
  */
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, int fd, uint32_t on_event);

@@ -91,7 +91,7 @@ static void run_watch(octopus_t *poll, const struct inotify_event *event)
 	if (event->mask & IN_IGNORED)
 		slot->wd = 0;
 	else if (slot->callback != NULL)
-		slot->callback(poll, watch.fd, slot->userdata);
+		slot->callback(poll, watch.fd, event->mask, slot->userdata);
 }
 
 void octopus_watch_dispatch(octopus_t *poll)

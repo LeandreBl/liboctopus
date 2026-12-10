@@ -40,7 +40,9 @@ static void run_fd(octopus_t *poll, int fd, uint32_t revents)
 	    && read(fd, &counter, sizeof(counter)) != sizeof(counter))
 		return;
 	if (evt.callback != NULL)
-		evt.callback(poll, fd, evt.userdata);
+		evt.callback(poll, fd,
+			     revents & (evt.on_event | EPOLLHUP | EPOLLERR),
+			     evt.userdata);
 	/* Unless its callback did, or deleted it and reused the fd. */
 	if (evt.kind == OCTOPUS_FD_PROCESS && poll->fds.arr[fd].used
 	    && poll->fds.arr[fd].gen == evt.gen)
