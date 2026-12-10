@@ -5,25 +5,40 @@
 
 int octopus_create(octopus_t *poll)
 {
+	pthread_mutexattr_t attr;
+	int ret;
+
 	memset(poll, 0, sizeof(*poll));
 	poll->epollfd = epoll_create1(EPOLL_CLOEXEC);
 	if (poll->epollfd == -1)
+		return -1;
+	if (pthread_mutexattr_init(&attr) != 0) {
+		close(poll->epollfd);
+		return -1;
+	}
+	ret = pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE) != 0
+	      || pthread_mutex_init(&poll->fds_mutex, &attr) != 0;
+	pthread_mutexattr_destroy(&attr);
+	if (ret)
 		goto error;
-	if (pthread_mutex_init(&poll->events_mutex, NULL) == -1
-	    || pthread_mutex_init(&poll->fd_events_mutex, NULL) == -1)
+	if (pthread_mutex_init(&poll->events_mutex, NULL) != 0) {
+		pthread_mutex_destroy(&poll->fds_mutex);
 		goto error;
+	}
 	return 0;
 error:
-	octopus_destroy(poll);
+	close(poll->epollfd);
 	return -1;
 }
 
 void octopus_destroy(octopus_t *poll)
 {
-	if (poll->epollfd != -1)
-		close(poll->epollfd);
+	for (size_t fd = 0; fd < poll->fds.rsize; ++fd)
+		if (poll->fds.arr[fd].used && poll->fds.arr[fd].is_timer)
+			close((int)fd);
+	free(poll->fds.arr);
+	close(poll->epollfd);
 	clist_destroy(poll->events);
-	clist_destroy(poll->fd_events);
-	clist_destroy(poll->events_to_add);
-	lvector_destroy(poll->epoll_events);
+	pthread_mutex_destroy(&poll->events_mutex);
+	pthread_mutex_destroy(&poll->fds_mutex);
 }

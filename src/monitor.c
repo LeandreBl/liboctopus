@@ -1,50 +1,68 @@
+#include <string.h>
+#include <unistd.h>
+
 #include "octopus.h"
 
-static int fd_evt_create(struct octopus_fd_evt *evt, const struct octopus_fd_evt *src, octopus_t *poll)
+static int grow_fds(octopus_t *poll, size_t fd)
 {
-	struct epoll_event epevent = {
-		.events = src->on_event,
-		.data.ptr = evt,
-	};
-	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, src->fd, &epevent) == -1)
+	size_t old = poll->fds.rsize;
+	size_t size = old ? old : 64;
+
+	while (size <= fd)
+		size *= 2;
+	if (size == old)
+		return 0;
+	if (lvector_resize(poll->fds, size) != 0)
 		return -1;
-	*evt = *src;
+	memset(&poll->fds.arr[old], 0, (size - old) * sizeof(*poll->fds.arr));
 	return 0;
 }
 
-int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback, void *userdata, int fd,
-			enum octopus_event on_event)
+int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
+			void *userdata, int fd, enum octopus_event on_event)
 {
-	struct octopus_fd_evt evt;
+	struct octopus_fd_evt *slot;
+	struct epoll_event epevent = {.events = on_event};
+	int ret = -1;
 
-	if (pthread_mutex_lock(&poll->fd_events_mutex) == -1)
+	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
-	evt.callback = callback;
-	evt.userdata = userdata;
-	evt.fd = fd;
-	evt.on_event = on_event;
-	clist_emplace_back(poll->fd_events, NULL, fd_evt_create, &evt, poll);
-	if (pthread_mutex_unlock(&poll->fd_events_mutex) == -1)
-		return -1;
-	return 0;
-}
-
-static int remove_by_fd(octopus_t *poll, int fd)
-{
-	clist_foreach(fd_evt, poll->fd_events)
-	{
-		if (fd_evt->fd == fd) {
-			clist_erase(poll->fd_events, clist_from_object(fd_evt));
-			return 0;
-		}
-	}
-	return -1;
+	if (grow_fds(poll, (size_t)fd) == -1)
+		goto end;
+	slot = &poll->fds.arr[fd];
+	if (slot->used)
+		goto end;
+	epevent.data.u64 = (uint64_t)(slot->gen + 1) << 32 | (uint32_t)fd;
+	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1)
+		goto end;
+	slot->callback = callback;
+	slot->userdata = userdata;
+	slot->on_event = on_event;
+	slot->is_timer = 0;
+	slot->used = 1;
+	slot->gen++;
+	ret = 0;
+end:
+	pthread_mutex_unlock(&poll->fds_mutex);
+	return ret;
 }
 
 int octopus_monitor_delete(octopus_t *poll, int fd)
 {
-	if (pthread_mutex_lock(&poll->fd_events_mutex) == -1 || epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL) == -1
-	    || remove_by_fd(poll, fd) == -1 || pthread_mutex_unlock(&poll->fd_events_mutex) == -1)
+	struct octopus_fd_evt *slot;
+	int ret = -1;
+
+	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
-	return 0;
+	if ((size_t)fd < poll->fds.rsize && poll->fds.arr[fd].used) {
+		slot = &poll->fds.arr[fd];
+		/* Fails if the fd was already closed, the slot is freed anyway. */
+		epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL);
+		if (slot->is_timer)
+			close(fd);
+		slot->used = 0;
+		ret = 0;
+	}
+	pthread_mutex_unlock(&poll->fds_mutex);
+	return ret;
 }

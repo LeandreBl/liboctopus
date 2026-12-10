@@ -2,6 +2,17 @@
 
 requires lvector, clist
 
+`make tests_run` builds and runs the tests (ASan + UBSan); it expects the
+clist and lvector checkouts in `~/clist` and `~/lvector` (override with
+`make tests_run CLIST=... LVECTOR=...`).
+
+- callbacks may add or delete any fd, timer or event, including their own;
+- `octopus_add_delayed_event` returns the timerfd, to pass to
+  `octopus_del_delayed_event` (the timer is closed by the delete or by
+  `octopus_destroy`);
+- events added by a callback run on the next `octopus_wait`, which then
+  does not block.
+
 
 code example
 ```c
