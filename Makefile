@@ -17,6 +17,8 @@ LIBS		= -L$(CLIST) -lclist -lpthread
 CLIST		?= $(HOME)/clist
 LVECTOR		?= $(HOME)/lvector
 
+EXAMPLES	= $(patsubst examples/%.c,examples/bin/%,$(wildcard examples/*.c))
+
 TESTS_SRCS	:= $(SRCS)
 TESTS_SRCS	+= tests/octopus_tests.c
 TESTS_SRCS	+= $(wildcard $(CLIST)/src/*.c)
@@ -46,9 +48,10 @@ $(NAME): $(OBJS)
 	["$(GREEN)"LINKING OK"$(NO_COLOR)"]"
 
 tests_run: CFLAGS += -g -fsanitize=address,undefined -pthread
-tests_run:
+tests_run: examples
 	$(CC) $(CFLAGS) $(TESTS_SRCS) -lcriterion -lpthread -o $@
 	./$@
+	timeout 10 examples/bin/threads > /dev/null
 	@$(RM) $@
 
 val_run: CFLAGS += -g3
@@ -56,6 +59,13 @@ val_run:
 	$(CC) $(CFLAGS) $(TESTS_SRCS) -lcriterion -lpthread -o $@
 	valgrind --error-exitcode=1 --leak-check=full --quiet ./$@
 	@$(RM) $@
+
+# Built from the sources, nothing to install.
+examples: $(EXAMPLES)
+
+examples/bin/%: examples/%.c $(SRCS) include/octopus.h
+	@mkdir -p examples/bin
+	$(CC) $(CFLAGS) -pthread $< $(SRCS) $(wildcard $(CLIST)/src/*.c) -o $@
 
 debug: CFLAGS += -g3
 debug: re
@@ -65,6 +75,7 @@ clean:
 
 fclean: clean
 	$(RM) $(NAME) $(NAME:.so=.a)
+	$(RM) -r examples/bin
 
 re: fclean all
 
@@ -77,4 +88,4 @@ install: re
 static: $(OBJS)
 	$(ARCHIVER) rc $(NAME:.so=.a) $(OBJS)
 
-.PHONY: all clean fclean re tests_run val_run debug install static
+.PHONY: all examples clean fclean re tests_run val_run debug install static

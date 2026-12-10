@@ -120,18 +120,26 @@ void octopus_monitor_delete_locked(octopus_t *poll, int fd)
 
 int octopus_monitor_delete(octopus_t *poll, int fd)
 {
-	int ret = -1;
+	struct octopus_fd_evt *slot;
+	int owned;
+	int wd;
 
 	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
-	if ((size_t)fd < poll->fds.rsize && poll->fds.arr[fd].used) {
-		octopus_callback_wait(poll, fd, poll->fds.arr[fd].wd);
-		/* Another thread may have deleted it meanwhile. */
-		if (poll->fds.arr[fd].used) {
-			octopus_monitor_delete_locked(poll, fd);
-			ret = 0;
-		}
+	if ((size_t)fd >= poll->fds.rsize || !poll->fds.arr[fd].used) {
+		pthread_mutex_unlock(&poll->fds_mutex);
+		return -1;
 	}
+	slot = &poll->fds.arr[fd];
+	owned = slot->kind != OCTOPUS_FD_USER;
+	wd = slot->wd;
+	/* Unregistered first: no new callback starts while we wait. */
+	slot->kind = OCTOPUS_FD_USER;
+	octopus_monitor_delete_locked(poll, fd);
+	octopus_callback_wait(poll, fd, wd);
+	/* Closed after: the running callback may still read it. */
+	if (owned)
+		close(fd);
 	pthread_mutex_unlock(&poll->fds_mutex);
-	return ret;
+	return 0;
 }

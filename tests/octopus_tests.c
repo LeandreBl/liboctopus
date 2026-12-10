@@ -1,5 +1,6 @@
 #include <criterion/criterion.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
@@ -597,4 +598,56 @@ Test(octopus, callbacks_unlocked)
 	octopus_destroy(&poll);
 	pthread_cond_destroy(&ctx.cond);
 	pthread_mutex_destroy(&ctx.lock);
+}
+
+struct busy {
+	octopus_t *poll;
+	int fd;
+	int calls;
+	atomic_int deleted;
+};
+
+static void busy_cb(octopus_t *poll, int fd, uint32_t events, void *userdata)
+{
+	(void)poll;
+	(void)fd;
+	(void)events;
+	/* Never drains: called again on every wait. */
+	usleep(2000);
+	((struct busy *)userdata)->calls++;
+}
+
+static void *delete_busy(void *arg)
+{
+	struct busy *busy = arg;
+
+	usleep(20000);
+	/* Used to never return: a new callback started before it woke up. */
+	cr_assert(octopus_monitor_delete(busy->poll, busy->fd) == 0);
+	busy->deleted = 1;
+	return NULL;
+}
+
+Test(octopus, delete_busy_fd_from_thread, .timeout = 5)
+{
+	octopus_t poll;
+	struct busy busy = {.poll = &poll};
+	pthread_t thread;
+	int p[2];
+	int calls;
+
+	cr_assert(octopus_create(&poll) == 0);
+	cr_assert(pipe(p) == 0 && write(p[1], "x", 1) == 1);
+	busy.fd = p[0];
+	cr_assert(octopus_monitor_add(&poll, busy_cb, &busy, p[0],
+				      OCTOPUS_EVENT_READ) == 0);
+	cr_assert(pthread_create(&thread, NULL, delete_busy, &busy) == 0);
+	while (!busy.deleted)
+		cr_assert(octopus_wait(&poll, 100) == 0);
+	pthread_join(thread, NULL);
+	calls = busy.calls;
+	cr_assert(octopus_wait(&poll, 0) == 0 && busy.calls == calls);
+	close(p[0]);
+	close(p[1]);
+	octopus_destroy(&poll);
 }

@@ -68,11 +68,10 @@ int octopus_del_watch(octopus_t *poll, int wd)
 	if (wd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
 	if ((size_t)wd < poll->watches.rsize && poll->watches.arr[wd].used) {
+		/* Removed first: no new callback starts while we wait. */
+		octopus_del_watch_locked(poll, wd);
 		octopus_callback_wait(poll, -1, wd);
-		if (poll->watches.arr[wd].used) {
-			octopus_del_watch_locked(poll, wd);
-			ret = 0;
-		}
+		ret = 0;
 	}
 	pthread_mutex_unlock(&poll->fds_mutex);
 	return ret;

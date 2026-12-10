@@ -118,6 +118,22 @@ end:
 }
 ```
 
+## Examples
+
+`make examples` builds them in `examples/bin/` (from the sources, nothing to
+install):
+
+- `timers.c`: retry with exponential backoff, heartbeat, debounced save
+  (a timerfd rearmed with `timerfd_settime`), cancelled timer, deadline;
+- `echo_server.c`: TCP echo server, an idle timeout per client, clients
+  deleting themselves from their callbacks, Ctrl+C shutdown (signalfd);
+- `run_command.c`: runs a command with a timeout, reads its output through
+  a pipe, gets its exit status from a pidfd, forwards Ctrl+C;
+- `file_watch.c`: `tail -f` of a log file plus a directory watch (inotify);
+- `threads.c`: worker threads handing results to the loop
+  (`octopus_add_event`), and a thread deleting a stream while its slow
+  callback runs, then freeing its state right away.
+
 ## Limits
 
 - Linux only, kernel >= 5.3 (pidfd);
