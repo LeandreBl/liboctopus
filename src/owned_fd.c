@@ -2,10 +2,9 @@
 #include <unistd.h>
 #include <sys/pidfd.h>
 
-#include "octopus.h"
+#include "internal.h"
 
-/* Monitors an fd octopus just created, and takes it (closed on error). */
-static int add_owned(octopus_t *poll, octopus_fd_callback_t callback,
+int octopus_add_owned(octopus_t *poll, octopus_fd_callback_t callback,
 		     void *userdata, int fd, enum octopus_fd_kind kind)
 {
 	if (fd == -1)
@@ -37,7 +36,7 @@ int octopus_add_delayed_event(octopus_t *poll,
 		close(fd);
 		return -1;
 	}
-	return add_owned(poll, callback, userdata, fd, OCTOPUS_FD_COUNTER);
+	return octopus_add_owned(poll, callback, userdata, fd, OCTOPUS_FD_COUNTER);
 }
 
 int octopus_del_delayed_event(octopus_t *poll, int timerfd)
@@ -50,7 +49,7 @@ int octopus_add_signal(octopus_t *poll, octopus_signal_callback_t callback,
 {
 	if (pthread_sigmask(SIG_BLOCK, mask, NULL) != 0)
 		return -1;
-	return add_owned(poll, (octopus_fd_callback_t)(void (*)(void))callback,
+	return octopus_add_owned(poll, (octopus_fd_callback_t)(void (*)(void))callback,
 			 userdata,
 			 signalfd(-1, mask, SFD_CLOEXEC | SFD_NONBLOCK),
 			 OCTOPUS_FD_SIGNAL);
@@ -59,6 +58,6 @@ int octopus_add_signal(octopus_t *poll, octopus_signal_callback_t callback,
 int octopus_add_process(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, pid_t pid)
 {
-	return add_owned(poll, callback, userdata,
+	return octopus_add_owned(poll, callback, userdata,
 			 pidfd_open(pid, PIDFD_NONBLOCK), OCTOPUS_FD_PROCESS);
 }

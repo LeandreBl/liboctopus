@@ -6,9 +6,13 @@ requires lvector, clist
 clist and lvector checkouts in `~/clist` and `~/lvector` (override with
 `make tests_run CLIST=... LVECTOR=...`).
 
-- any fd works with `octopus_monitor_add` (sockets, pipes, ttys, inotify,
-  eventfd...); a regular file or a directory, that epoll refuses, is
-  always ready (its callback runs on every wait, which then won't block);
+- any fd works with `octopus_monitor_add` (sockets, pipes, ttys,
+  eventfd...); for a regular file or a directory, that epoll refuses, the
+  callback runs on each change (inotify: written, attributes, entries
+  created/deleted/moved, itself deleted/moved);
+- `octopus_add_watch` watches a path with any inotify mask, the callback
+  gets each `struct inotify_event` (`octopus_del_watch` to stop); one watch
+  per inode;
 - octopus creates and owns timers (`octopus_add_delayed_event`), signals
   (`octopus_add_signal`, signalfd) and child processes
   (`octopus_add_process`, pidfd, deleted once exited);

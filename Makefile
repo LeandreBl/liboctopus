@@ -9,6 +9,7 @@ SRCS		+= src/owned_fd.c
 SRCS		+= src/add_event.c
 SRCS		+= src/monitor.c
 SRCS		+= src/wait.c
+SRCS		+= src/watch.c
 
 LIBS		= -L$(CLIST) -lclist -lpthread
 

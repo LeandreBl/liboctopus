@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-#include "octopus.h"
+#include "internal.h"
 
 /* ponytail: 64 ready fds per wait, the rest come with the next one. */
 #define MAX_EVENTS 64
@@ -28,6 +28,10 @@ static void run_fd(octopus_t *poll, int fd, uint32_t revents)
 
 	if (!(revents & (evt.on_event | EPOLLHUP | EPOLLERR)))
 		return;
+	if (evt.kind == OCTOPUS_FD_INOTIFY) {
+		octopus_watch_dispatch(poll);
+		return;
+	}
 	if (evt.kind == OCTOPUS_FD_SIGNAL) {
 		run_signals(poll, fd, &evt);
 		return;
@@ -54,14 +58,6 @@ static void dispatch(octopus_t *poll, const struct epoll_event *event)
 		run_fd(poll, fd, event->events);
 }
 
-/* ponytail: scans the whole fd table, keep a list if many fds and files. */
-static void dispatch_always_ready(octopus_t *poll)
-{
-	for (size_t fd = 0; poll->always_ready && fd < poll->fds.rsize; ++fd)
-		if (poll->fds.arr[fd].used && poll->fds.arr[fd].always_ready)
-			run_fd(poll, (int)fd, poll->fds.arr[fd].on_event);
-}
-
 static int process_fd(octopus_t *poll, int timeout)
 {
 	struct epoll_event events[MAX_EVENTS];
@@ -77,7 +73,6 @@ static int process_fd(octopus_t *poll, int timeout)
 		return -1;
 	for (int i = 0; i < count; ++i)
 		dispatch(poll, &events[i]);
-	dispatch_always_ready(poll);
 	pthread_mutex_unlock(&poll->fds_mutex);
 	return 0;
 }
@@ -110,10 +105,6 @@ static void process_events(octopus_t *poll)
 
 int octopus_wait(octopus_t *poll, long timeout)
 {
-	pthread_mutex_lock(&poll->fds_mutex);
-	if (poll->always_ready)
-		timeout = 0;
-	pthread_mutex_unlock(&poll->fds_mutex);
 	pthread_mutex_lock(&poll->events_mutex);
 	if (poll->events != NULL)
 		timeout = 0;

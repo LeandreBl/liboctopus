@@ -252,22 +252,59 @@ static void test_process(void)
 	octopus_destroy(&poll);
 }
 
-static void test_regular_file(void)
+static void watch_cb(octopus_t *poll, const struct inotify_event *event,
+		     void *userdata)
+{
+	(void)poll;
+	if ((event->mask & IN_CREATE) && strcmp(event->name, "new") == 0)
+		++*(int *)userdata;
+}
+
+static void test_files(void)
 {
 	octopus_t poll;
-	int file = open("Makefile", O_RDONLY);
+	char dir[] = "/tmp/octopus_tests_XXXXXX";
+	char path[64];
+	int created = 0;
+	int file;
+	int wd;
 
+	assert(mkdtemp(dir) != NULL);
+	snprintf(path, sizeof(path), "%s/file", dir);
+	file = open(path, O_RDWR | O_CREAT, 0600);
 	assert(file >= 0);
 	assert(octopus_create(&poll) == 0);
 	memset(calls, 0, sizeof(calls));
-	/* epoll refuses regular files: always ready, wait doesn't block. */
+
+	/* epoll refuses regular files: inotify reports their changes. */
 	assert(octopus_monitor_add(&poll, count_fd, NULL, file,
 				   OCTOPUS_EVENT_READ) == 0);
-	assert(octopus_wait(&poll, -1) == 0 && calls[file] == 1);
-	assert(octopus_wait(&poll, -1) == 0 && calls[file] == 2);
+	assert(octopus_wait(&poll, 0) == 0 && calls[file] == 0);
+	assert(write(file, "x", 1) == 1);
+	assert(octopus_wait(&poll, 1000) == 0 && calls[file] == 1);
+	/* Reading it (count_fd does) is not a change. */
+	assert(octopus_wait(&poll, 0) == 0 && calls[file] == 1);
+	/* Same inode twice: refused. */
+	assert(octopus_add_watch(&poll, watch_cb, &created, path, IN_MODIFY)
+	       == -1);
+
+	wd = octopus_add_watch(&poll, watch_cb, &created, dir, IN_CREATE);
+	assert(wd > 0);
+	snprintf(path, sizeof(path), "%s/new", dir);
+	close(open(path, O_WRONLY | O_CREAT, 0600));
+	assert(octopus_wait(&poll, 1000) == 0 && created == 1);
+	assert(octopus_del_watch(&poll, wd) == 0);
+	assert(octopus_del_watch(&poll, wd) == -1);
+	unlink(path);
+	assert(octopus_wait(&poll, 0) == 0 && created == 1);
+
 	assert(octopus_monitor_delete(&poll, file) == 0);
-	assert(octopus_wait(&poll, 0) == 0 && calls[file] == 2);
+	assert(write(file, "x", 1) == 1);
+	assert(octopus_wait(&poll, 0) == 0 && calls[file] == 1);
 	close(file);
+	snprintf(path, sizeof(path), "%s/file", dir);
+	unlink(path);
+	rmdir(dir);
 	octopus_destroy(&poll);
 }
 
@@ -302,7 +339,7 @@ int main(void)
 	test_delayed();
 	test_signal();
 	test_process();
-	test_regular_file();
+	test_files();
 	test_thread_wakeup();
 	printf("liboctopus: all tests passed\n");
 	return 0;

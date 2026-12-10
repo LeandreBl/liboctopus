@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <sys/epoll.h>
+#include <sys/inotify.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
 #include <sys/types.h>
@@ -21,6 +22,9 @@ enum octopus_event {
 	OCTOPUS_EVENT_WRITE = EPOLLOUT,
 };
 
+typedef void (*octopus_watch_callback_t)(octopus_t *poll,
+					 const struct inotify_event *event,
+					 void *userdata);
 typedef void (*octopus_signal_callback_t)(octopus_t *poll,
 					  const struct signalfd_siginfo *info,
 					  void *userdata);
@@ -36,6 +40,15 @@ enum octopus_fd_kind {
 	OCTOPUS_FD_COUNTER, /* timerfd, eventfd: 8 bytes drained */
 	OCTOPUS_FD_SIGNAL, /* signalfd: read, callback once per signal */
 	OCTOPUS_FD_PROCESS, /* pidfd: callback once, then deleted */
+	OCTOPUS_FD_INOTIFY, /* the inotify fd of the watches */
+};
+
+/* One per inotify watch, indexed by its wd. */
+struct octopus_watch {
+	octopus_watch_callback_t callback;
+	void *userdata;
+	int fd; /* >= 0: a monitored file, its fd callback runs instead */
+	int used;
 };
 
 /* One slot per file descriptor, indexed by the fd itself. */
@@ -46,7 +59,7 @@ struct octopus_fd_evt {
 	enum octopus_fd_kind kind;
 	uint32_t gen; /* bumped on each add, drops events of a reused fd */
 	int used;
-	int always_ready; /* regular file or dir: epoll refuses them */
+	int wd; /* > 0: regular file or dir (refused by epoll), inotify watch */
 };
 
 struct loctopus_s {
@@ -56,7 +69,8 @@ struct loctopus_s {
 	pthread_mutex_t events_mutex;
 
 	lvector(struct octopus_fd_evt) fds;
-	size_t always_ready; /* how many slots are always_ready */
+	lvector(struct octopus_watch) watches;
+	int inotifyfd;
 	pthread_mutex_t fds_mutex; /* recursive: callbacks run under it */
 
 	int epollfd;
@@ -92,9 +106,20 @@ int octopus_add_process(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, pid_t pid);
 
 /*
- * Any fd: socket, pipe, tty, inotify, eventfd... A regular file or a
- * directory (that epoll refuses) is always ready: its callback runs on
- * every wait, which then does not block.
+ * Calls callback for each inotify event (mask: IN_MODIFY, IN_CREATE...) on
+ * path, a file or a directory. Returns the watch descriptor, to delete with
+ * octopus_del_watch; -1 on error, also when the inode is already watched
+ * (by a watch or a monitored file).
+ */
+int octopus_add_watch(octopus_t *poll, octopus_watch_callback_t callback,
+		      void *userdata, const char *path, uint32_t mask);
+
+int octopus_del_watch(octopus_t *poll, int wd);
+
+/*
+ * Any fd: socket, pipe, tty, inotify, eventfd... For a regular file or a
+ * directory (that epoll refuses), callback runs when it changes: written,
+ * attributes, entries created, deleted or moved, itself deleted or moved.
  */
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, int fd, enum octopus_event on_event);

@@ -1,21 +1,26 @@
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-#include "octopus.h"
+#include "internal.h"
 
-static int grow_fds(octopus_t *poll, size_t fd)
+int octopus_grow(void **arr, size_t *size, size_t elem, size_t index)
 {
-	size_t old = poll->fds.rsize;
-	size_t size = old ? old : 64;
+	size_t old = *size;
+	size_t new = old ? old : 64;
+	void *p;
 
-	while (size <= fd)
-		size *= 2;
-	if (size == old)
+	while (new <= index)
+		new *= 2;
+	if (new == old)
 		return 0;
-	if (lvector_resize(poll->fds, size) != 0)
+	p = realloc(*arr, new * elem);
+	if (p == NULL)
 		return -1;
-	memset(&poll->fds.arr[old], 0, (size - old) * sizeof(*poll->fds.arr));
+	memset((char *)p + old * elem, 0, (new - old) * elem);
+	*arr = p;
+	*size = new;
 	return 0;
 }
 
@@ -28,18 +33,21 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 
 	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
-	if (grow_fds(poll, (size_t)fd) == -1)
+	if (octopus_grow_table(poll->fds, (size_t)fd) == -1)
 		goto end;
 	slot = &poll->fds.arr[fd];
 	if (slot->used)
 		goto end;
 	epevent.data.u64 = (uint64_t)(slot->gen + 1) << 32 | (uint32_t)fd;
-	slot->always_ready = 0;
+	slot->wd = 0;
 	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1) {
 		if (errno != EPERM)
 			goto end;
-		slot->always_ready = 1;
-		poll->always_ready++;
+		slot->wd = octopus_watch_fd(poll, fd);
+		if (slot->wd == -1) {
+			slot->wd = 0;
+			goto end;
+		}
 	}
 	slot->callback = callback;
 	slot->userdata = userdata;
@@ -63,8 +71,8 @@ int octopus_monitor_delete(octopus_t *poll, int fd)
 	if ((size_t)fd < poll->fds.rsize && poll->fds.arr[fd].used) {
 		slot = &poll->fds.arr[fd];
 		/* Fails if the fd was already closed, the slot is freed anyway. */
-		if (slot->always_ready)
-			poll->always_ready--;
+		if (slot->wd > 0)
+			octopus_del_watch(poll, slot->wd);
 		else
 			epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL);
 		if (slot->kind != OCTOPUS_FD_USER)

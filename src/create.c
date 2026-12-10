@@ -2,7 +2,7 @@
 #include <sys/eventfd.h>
 #include <unistd.h>
 
-#include "octopus.h"
+#include "internal.h"
 
 int octopus_create(octopus_t *poll)
 {
@@ -27,18 +27,17 @@ int octopus_create(octopus_t *poll)
 		goto error;
 	}
 	/* Wakes a blocked wait up when another thread adds an event. */
-	poll->wakefd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-	if (poll->wakefd == -1
-	    || octopus_monitor_add(poll, NULL, NULL, poll->wakefd,
-				   OCTOPUS_EVENT_READ) == -1) {
-		if (poll->wakefd != -1)
-			close(poll->wakefd);
-		free(poll->fds.arr);
-		pthread_mutex_destroy(&poll->events_mutex);
-		pthread_mutex_destroy(&poll->fds_mutex);
-		goto error;
+	poll->wakefd = octopus_add_owned(poll, NULL, NULL,
+					 eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK),
+					 OCTOPUS_FD_COUNTER);
+	poll->inotifyfd = octopus_add_owned(poll, NULL, NULL,
+					    inotify_init1(IN_CLOEXEC
+							  | IN_NONBLOCK),
+					    OCTOPUS_FD_INOTIFY);
+	if (poll->wakefd == -1 || poll->inotifyfd == -1) {
+		octopus_destroy(poll);
+		return -1;
 	}
-	poll->fds.arr[poll->wakefd].kind = OCTOPUS_FD_COUNTER;
 	return 0;
 error:
 	close(poll->epollfd);
@@ -52,6 +51,7 @@ void octopus_destroy(octopus_t *poll)
 		    && poll->fds.arr[fd].kind != OCTOPUS_FD_USER)
 			close((int)fd);
 	free(poll->fds.arr);
+	free(poll->watches.arr);
 	close(poll->epollfd);
 	clist_destroy(poll->events);
 	pthread_mutex_destroy(&poll->events_mutex);
