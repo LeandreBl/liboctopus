@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -33,12 +34,17 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 	if (slot->used)
 		goto end;
 	epevent.data.u64 = (uint64_t)(slot->gen + 1) << 32 | (uint32_t)fd;
-	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1)
-		goto end;
+	slot->always_ready = 0;
+	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1) {
+		if (errno != EPERM)
+			goto end;
+		slot->always_ready = 1;
+		poll->always_ready++;
+	}
 	slot->callback = callback;
 	slot->userdata = userdata;
 	slot->on_event = on_event;
-	slot->is_timer = 0;
+	slot->kind = OCTOPUS_FD_USER;
 	slot->used = 1;
 	slot->gen++;
 	ret = 0;
@@ -57,8 +63,11 @@ int octopus_monitor_delete(octopus_t *poll, int fd)
 	if ((size_t)fd < poll->fds.rsize && poll->fds.arr[fd].used) {
 		slot = &poll->fds.arr[fd];
 		/* Fails if the fd was already closed, the slot is freed anyway. */
-		epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL);
-		if (slot->is_timer)
+		if (slot->always_ready)
+			poll->always_ready--;
+		else
+			epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL);
+		if (slot->kind != OCTOPUS_FD_USER)
 			close(fd);
 		slot->used = 0;
 		ret = 0;

@@ -6,6 +6,14 @@ requires lvector, clist
 clist and lvector checkouts in `~/clist` and `~/lvector` (override with
 `make tests_run CLIST=... LVECTOR=...`).
 
+- any fd works with `octopus_monitor_add` (sockets, pipes, ttys, inotify,
+  eventfd...); a regular file or a directory, that epoll refuses, is
+  always ready (its callback runs on every wait, which then won't block);
+- octopus creates and owns timers (`octopus_add_delayed_event`), signals
+  (`octopus_add_signal`, signalfd) and child processes
+  (`octopus_add_process`, pidfd, deleted once exited);
+  `octopus_monitor_delete` closes them;
+- `octopus_add_event` is thread-safe and wakes a blocked `octopus_wait` up;
 - callbacks may add or delete any fd, timer or event, including their own;
 - `octopus_add_delayed_event` returns the timerfd, to pass to
   `octopus_del_delayed_event` (the timer is closed by the delete or by

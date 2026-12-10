@@ -5,7 +5,7 @@ CC		= gcc
 ARCHIVER	= ar
 
 SRCS		= src/create.c
-SRCS		+= src/delayed_event.c
+SRCS		+= src/owned_fd.c
 SRCS		+= src/add_event.c
 SRCS		+= src/monitor.c
 SRCS		+= src/wait.c
@@ -44,7 +44,7 @@ $(NAME): $(OBJS)
 	@echo "$(CC) $(LDFLAGS) $(OBJS) $(LIBS) -o $@ \
 	["$(GREEN)"LINKING OK"$(NO_COLOR)"]"
 
-tests_run: CFLAGS += -g -fsanitize=address,undefined
+tests_run: CFLAGS += -g -fsanitize=address,undefined -pthread
 tests_run:
 	$(CC) $(CFLAGS) $(TESTS_SRCS) -lpthread -o $@
 	./$@

@@ -2,6 +2,11 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "octopus.h"
@@ -191,6 +196,103 @@ static void test_delayed(void)
 	octopus_destroy(&poll);
 }
 
+static void signal_cb(octopus_t *poll, const struct signalfd_siginfo *info,
+		      void *userdata)
+{
+	(void)poll;
+	*(int *)userdata = (int)info->ssi_signo;
+}
+
+static void test_signal(void)
+{
+	octopus_t poll;
+	sigset_t mask;
+	int signo = 0;
+	int fd;
+
+	assert(octopus_create(&poll) == 0);
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGUSR1);
+	fd = octopus_add_signal(&poll, signal_cb, &signo, &mask);
+	assert(fd >= 0);
+	assert(raise(SIGUSR1) == 0);
+	assert(octopus_wait(&poll, 1000) == 0 && signo == SIGUSR1);
+	assert(octopus_monitor_delete(&poll, fd) == 0);
+	octopus_destroy(&poll);
+}
+
+static void process_cb(octopus_t *poll, int fd, void *userdata)
+{
+	siginfo_t info;
+
+	(void)poll;
+	assert(waitid(P_PIDFD, (id_t)fd, &info, WEXITED) == 0);
+	*(int *)userdata = info.si_status;
+}
+
+static void test_process(void)
+{
+	octopus_t poll;
+	int status = -1;
+	pid_t pid;
+	int fd;
+
+	assert(octopus_create(&poll) == 0);
+	pid = fork();
+	assert(pid >= 0);
+	if (pid == 0)
+		_exit(42);
+	fd = octopus_add_process(&poll, process_cb, &status, pid);
+	assert(fd >= 0);
+	while (status == -1)
+		assert(octopus_wait(&poll, 1000) == 0);
+	assert(status == 42);
+	/* Deleted (and closed) once the process is done. */
+	assert(octopus_monitor_delete(&poll, fd) == -1);
+	octopus_destroy(&poll);
+}
+
+static void test_regular_file(void)
+{
+	octopus_t poll;
+	int file = open("Makefile", O_RDONLY);
+
+	assert(file >= 0);
+	assert(octopus_create(&poll) == 0);
+	memset(calls, 0, sizeof(calls));
+	/* epoll refuses regular files: always ready, wait doesn't block. */
+	assert(octopus_monitor_add(&poll, count_fd, NULL, file,
+				   OCTOPUS_EVENT_READ) == 0);
+	assert(octopus_wait(&poll, -1) == 0 && calls[file] == 1);
+	assert(octopus_wait(&poll, -1) == 0 && calls[file] == 2);
+	assert(octopus_monitor_delete(&poll, file) == 0);
+	assert(octopus_wait(&poll, 0) == 0 && calls[file] == 2);
+	close(file);
+	octopus_destroy(&poll);
+}
+
+static void *add_later(void *poll)
+{
+	usleep(20000);
+	assert(octopus_add_event(poll, count_event, (void *)5L) == 0);
+	return NULL;
+}
+
+static void test_thread_wakeup(void)
+{
+	octopus_t poll;
+	pthread_t thread;
+
+	assert(octopus_create(&poll) == 0);
+	norder = 0;
+	assert(pthread_create(&thread, NULL, add_later, &poll) == 0);
+	/* Blocks until the other thread's event wakes it up. */
+	assert(octopus_wait(&poll, -1) == 0);
+	assert(norder == 1 && order[0] == 5);
+	pthread_join(thread, NULL);
+	octopus_destroy(&poll);
+}
+
 int main(void)
 {
 	test_events();
@@ -198,6 +300,10 @@ int main(void)
 	test_delete_from_callback();
 	test_many_fds();
 	test_delayed();
+	test_signal();
+	test_process();
+	test_regular_file();
+	test_thread_wakeup();
 	printf("liboctopus: all tests passed\n");
 	return 0;
 }

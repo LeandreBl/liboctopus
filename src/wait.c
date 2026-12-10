@@ -7,27 +7,59 @@
 /* ponytail: 64 ready fds per wait, the rest come with the next one. */
 #define MAX_EVENTS 64
 
+static void run_signals(octopus_t *poll, int fd,
+			const struct octopus_fd_evt *evt)
+{
+	octopus_signal_callback_t callback =
+		(octopus_signal_callback_t)(void (*)(void))evt->callback;
+	struct signalfd_siginfo info;
+
+	while (read(fd, &info, sizeof(info)) == sizeof(info))
+		if (callback != NULL)
+			callback(poll, &info, evt->userdata);
+}
+
+/* Called with fds_mutex held. */
+static void run_fd(octopus_t *poll, int fd, uint32_t revents)
+{
+	/* A copy: the callback may grow (move) the fd table. */
+	struct octopus_fd_evt evt = poll->fds.arr[fd];
+	uint64_t counter;
+
+	if (!(revents & (evt.on_event | EPOLLHUP | EPOLLERR)))
+		return;
+	if (evt.kind == OCTOPUS_FD_SIGNAL) {
+		run_signals(poll, fd, &evt);
+		return;
+	}
+	if (evt.kind == OCTOPUS_FD_COUNTER
+	    && read(fd, &counter, sizeof(counter)) != sizeof(counter))
+		return;
+	if (evt.callback != NULL)
+		evt.callback(poll, fd, evt.userdata);
+	/* Unless its callback did, or deleted it and reused the fd. */
+	if (evt.kind == OCTOPUS_FD_PROCESS && poll->fds.arr[fd].used
+	    && poll->fds.arr[fd].gen == evt.gen)
+		octopus_monitor_delete(poll, fd);
+}
+
 static void dispatch(octopus_t *poll, const struct epoll_event *event)
 {
 	int fd = (int)(uint32_t)event->data.u64;
 	uint32_t gen = (uint32_t)(event->data.u64 >> 32);
-	struct octopus_fd_evt evt;
-	uint64_t expirations;
 
 	/* Deleted, or deleted then re-added, since epoll_wait returned. */
-	if ((size_t)fd >= poll->fds.rsize || !poll->fds.arr[fd].used
-	    || poll->fds.arr[fd].gen != gen)
-		return;
-	/* A copy: the callback may grow (move) the fd table. */
-	evt = poll->fds.arr[fd];
-	if (!(event->events & (evt.on_event | EPOLLHUP | EPOLLERR)))
-		return;
-	if (evt.is_timer
-	    && read(fd, &expirations, sizeof(expirations))
-		       != sizeof(expirations))
-		return;
-	if (evt.callback != NULL)
-		evt.callback(poll, fd, evt.userdata);
+	if ((size_t)fd < poll->fds.rsize && poll->fds.arr[fd].used
+	    && poll->fds.arr[fd].gen == gen)
+		run_fd(poll, fd, event->events);
+}
+
+/* ponytail: scans the whole fd table, keep a list if many fds and files. */
+static void dispatch_always_ready(octopus_t *poll)
+{
+	for (size_t fd = 0; poll->always_ready && fd < poll->fds.rsize; ++fd)
+		if (poll->fds.arr[fd].used && poll->fds.arr[fd].always_ready)
+			run_fd(poll, (int)fd, poll->fds.arr[fd].on_event);
 }
 
 static int process_fd(octopus_t *poll, int timeout)
@@ -36,12 +68,16 @@ static int process_fd(octopus_t *poll, int timeout)
 	int count;
 
 	count = epoll_wait(poll->epollfd, events, MAX_EVENTS, timeout);
+	pthread_mutex_lock(&poll->events_mutex);
+	poll->waiting = 0;
+	pthread_mutex_unlock(&poll->events_mutex);
 	if (count < 0)
 		return errno == EINTR ? 0 : -1;
 	if (pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
 	for (int i = 0; i < count; ++i)
 		dispatch(poll, &events[i]);
+	dispatch_always_ready(poll);
 	pthread_mutex_unlock(&poll->fds_mutex);
 	return 0;
 }
@@ -74,9 +110,14 @@ static void process_events(octopus_t *poll)
 
 int octopus_wait(octopus_t *poll, long timeout)
 {
+	pthread_mutex_lock(&poll->fds_mutex);
+	if (poll->always_ready)
+		timeout = 0;
+	pthread_mutex_unlock(&poll->fds_mutex);
 	pthread_mutex_lock(&poll->events_mutex);
 	if (poll->events != NULL)
 		timeout = 0;
+	poll->waiting = timeout != 0;
 	pthread_mutex_unlock(&poll->events_mutex);
 	if (process_fd(poll, (int)timeout) == -1)
 		return -1;

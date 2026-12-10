@@ -3,7 +3,9 @@
 
 #include <stdint.h>
 #include <sys/epoll.h>
+#include <sys/signalfd.h>
 #include <sys/timerfd.h>
+#include <sys/types.h>
 #include <pthread.h>
 #include <clist.h>
 #include <lvector.h>
@@ -19,26 +21,42 @@ enum octopus_event {
 	OCTOPUS_EVENT_WRITE = EPOLLOUT,
 };
 
+typedef void (*octopus_signal_callback_t)(octopus_t *poll,
+					  const struct signalfd_siginfo *info,
+					  void *userdata);
+
 struct octopus_evt {
 	octopus_callback_t callback;
 	void *userdata;
 };
 
+/* What octopus does with an fd it created itself (closed on delete). */
+enum octopus_fd_kind {
+	OCTOPUS_FD_USER, /* yours: never read nor closed by octopus */
+	OCTOPUS_FD_COUNTER, /* timerfd, eventfd: 8 bytes drained */
+	OCTOPUS_FD_SIGNAL, /* signalfd: read, callback once per signal */
+	OCTOPUS_FD_PROCESS, /* pidfd: callback once, then deleted */
+};
+
 /* One slot per file descriptor, indexed by the fd itself. */
 struct octopus_fd_evt {
-	octopus_fd_callback_t callback;
+	octopus_fd_callback_t callback; /* cast back by kind */
 	void *userdata;
 	enum octopus_event on_event;
+	enum octopus_fd_kind kind;
 	uint32_t gen; /* bumped on each add, drops events of a reused fd */
 	int used;
-	int is_timer; /* timerfd owned by octopus: drained then closed */
+	int always_ready; /* regular file or dir: epoll refuses them */
 };
 
 struct loctopus_s {
 	clist(struct octopus_evt) * events; /* pending, run by the next wait */
+	int waiting; /* a wait is blocked: add_event must wake it up */
+	int wakefd; /* eventfd for that */
 	pthread_mutex_t events_mutex;
 
 	lvector(struct octopus_fd_evt) fds;
+	size_t always_ready; /* how many slots are always_ready */
 	pthread_mutex_t fds_mutex; /* recursive: callbacks run under it */
 
 	int epollfd;
@@ -46,6 +64,7 @@ struct loctopus_s {
 
 int octopus_create(octopus_t *poll);
 
+/* Thread-safe: from another thread, it wakes a blocked octopus_wait up. */
 int octopus_add_event(octopus_t *poll, octopus_callback_t callback,
 		      void *userdata);
 
@@ -56,9 +75,31 @@ int octopus_add_delayed_event(octopus_t *poll,
 
 int octopus_del_delayed_event(octopus_t *poll, int timerfd);
 
+/*
+ * Blocks the signals of mask in the calling thread (block them in every
+ * thread, e.g. before creating any) and calls callback once per signal.
+ * Returns the signalfd, to delete with octopus_monitor_delete; -1 on error.
+ */
+int octopus_add_signal(octopus_t *poll, octopus_signal_callback_t callback,
+		       void *userdata, const sigset_t *mask);
+
+/*
+ * Calls callback once when the process pid exits, then deletes it. The
+ * callback gets a pidfd (waitid(P_PIDFD, ...) reaps the child). Returns
+ * the pidfd, -1 on error.
+ */
+int octopus_add_process(octopus_t *poll, octopus_fd_callback_t callback,
+			void *userdata, pid_t pid);
+
+/*
+ * Any fd: socket, pipe, tty, inotify, eventfd... A regular file or a
+ * directory (that epoll refuses) is always ready: its callback runs on
+ * every wait, which then does not block.
+ */
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, int fd, enum octopus_event on_event);
 
+/* Also closes the fds octopus created (timers, signals, processes). */
 int octopus_monitor_delete(octopus_t *poll, int fd);
 
 int octopus_wait(octopus_t *poll, long timeout);
