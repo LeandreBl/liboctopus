@@ -29,7 +29,14 @@ enum octopus_event {
 	OCTOPUS_EVENT_DEFAULT = 0,
 	OCTOPUS_EVENT_READ = EPOLLIN,
 	OCTOPUS_EVENT_WRITE = EPOLLOUT,
-	OCTOPUS_EVENT_PRIORITY = EPOLLPRI, /* out-of-band data */
+	/*
+	 * Exceptional condition, apart from normal data: a sysfs/procfs file
+	 * changed (a GPIO value, /proc/self/mounts...; read it back from
+	 * offset 0), TCP urgent data (send(MSG_OOB), read it with
+	 * recv(fd, &c, 1, MSG_OOB)), a pty in packet mode. Not reported
+	 * unless asked for.
+	 */
+	OCTOPUS_EVENT_PRIORITY = EPOLLPRI,
 	OCTOPUS_EVENT_PEER_CLOSED = EPOLLRDHUP, /* socket: peer shut writing */
 	/* Always reported, no need to ask for them */
 	OCTOPUS_EVENT_HANGUP = EPOLLHUP,

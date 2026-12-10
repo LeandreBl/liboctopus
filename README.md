@@ -15,6 +15,11 @@ clist and lvector checkouts in `~/clist` and `~/lvector` (override with
   `WRITE`, `HANGUP`, `ERROR`... or the inotify mask for a file; 
   `OCTOPUS_EVENT_DEFAULT` picks the default (`READ`, `OCTOPUS_FILE_CHANGES` for a
   file); timers, signals and processes need none;
+- `OCTOPUS_EVENT_PRIORITY` (`EPOLLPRI`, to ask for explicitly) reports an
+  exceptional condition apart from normal data: mostly a sysfs/procfs file
+  that changed (a GPIO `value`, `/proc/self/mounts`: `lseek` to 0 and read
+  it again), or TCP urgent data (`send(..., MSG_OOB)` on the other side,
+  `recv(fd, &c, 1, MSG_OOB)` to read the byte);
 - `octopus_monitor_modify` changes the events of a monitored fd or file
   (e.g. READ to WRITE while output is pending);
 - `octopus_add_watch` watches a path with an `octopus_file_event` mask, the callback
