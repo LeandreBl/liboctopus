@@ -31,6 +31,14 @@ int octopus_create(octopus_t *poll)
 		pthread_mutex_destroy(&poll->fds_mutex);
 		goto error;
 	}
+	if (pthread_cond_init(&poll->callback_done, NULL) != 0) {
+		pthread_mutex_destroy(&poll->wait_mutex);
+		pthread_mutex_destroy(&poll->events_mutex);
+		pthread_mutex_destroy(&poll->fds_mutex);
+		goto error;
+	}
+	poll->running_fd = -1;
+	poll->running_wd = -1;
 	/* Wakes a blocked wait up when another thread adds an event. */
 	poll->wakefd = octopus_add_owned(poll, NULL, NULL,
 					 eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK),
@@ -62,4 +70,5 @@ void octopus_destroy(octopus_t *poll)
 	pthread_mutex_destroy(&poll->events_mutex);
 	pthread_mutex_destroy(&poll->fds_mutex);
 	pthread_mutex_destroy(&poll->wait_mutex);
+	pthread_cond_destroy(&poll->callback_done);
 }

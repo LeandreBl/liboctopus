@@ -137,7 +137,11 @@ struct loctopus_s {
 	lvector(struct octopus_fd_evt) fds;
 	lvector(struct octopus_watch) watches;
 	int inotifyfd;
-	pthread_mutex_t fds_mutex; /* recursive: callbacks run under it */
+	pthread_mutex_t fds_mutex; /* recursive, released during callbacks */
+	int running_fd; /* callback running for this fd (-1: none) */
+	int running_wd; /* or for this watch (-1: none) */
+	pthread_t dispatcher; /* the thread running it */
+	pthread_cond_t callback_done; /* a delete from another thread waits */
 
 	int epollfd;
 }; /* octopus_t */
@@ -180,6 +184,7 @@ int octopus_add_process(octopus_t *poll, octopus_fd_callback_t callback,
 int octopus_add_watch(octopus_t *poll, octopus_watch_callback_t callback,
 		      void *userdata, const char *path, uint32_t mask);
 
+/* Same guarantee as octopus_monitor_delete. */
 int octopus_del_watch(octopus_t *poll, int wd);
 
 /*
@@ -198,7 +203,12 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
  */
 int octopus_monitor_modify(octopus_t *poll, int fd, uint32_t on_event);
 
-/* Also closes the fds octopus created (timers, signals, processes). */
+/*
+ * Also closes the fds octopus created (timers, signals, processes). Once it
+ * returns, the fd's callback is not running and won't run (from another
+ * thread, it waits for a running one to end): its userdata can be freed.
+ * Fine from the fd's own callback.
+ */
 int octopus_monitor_delete(octopus_t *poll, int fd);
 
 /*

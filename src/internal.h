@@ -18,7 +18,21 @@ int octopus_watch_fd(octopus_t *poll, int fd, uint32_t mask);
 /* Replaces the mask of that watch. */
 int octopus_watch_fd_modify(octopus_t *poll, int fd, int wd, uint32_t mask);
 
-/* Reads the inotify fd, runs the callbacks. Called with fds_mutex held. */
+/*
+ * Callbacks run with fds_mutex released: begin (locked, depth 1) marks fd
+ * or wd running and unlocks, end relocks and wakes the deletes waiting.
+ */
+void octopus_callback_begin(octopus_t *poll, int fd, int wd);
+void octopus_callback_end(octopus_t *poll);
+
+/* Locked once: waits until no other thread runs fd's or wd's callback. */
+void octopus_callback_wait(octopus_t *poll, int fd, int wd);
+
+/* Deletes without waiting, locked. */
+void octopus_monitor_delete_locked(octopus_t *poll, int fd);
+void octopus_del_watch_locked(octopus_t *poll, int wd);
+
+/* Reads the inotify fd, runs the callbacks. Called with fds_mutex held once. */
 void octopus_watch_dispatch(octopus_t *poll);
 
 #endif /* !OCTOPUS_INTERNAL_H_ */

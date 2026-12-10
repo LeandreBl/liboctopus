@@ -52,7 +52,7 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 		if (errno != EPERM)
 			goto end;
 		if (slot->used && slot->wd > 0) {
-			octopus_del_watch(poll, slot->wd);
+			octopus_del_watch_locked(poll, slot->wd);
 			slot->used = 0;
 		}
 		if (on_event == OCTOPUS_EVENT_DEFAULT)
@@ -62,7 +62,7 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 			goto end;
 	}
 	if (slot->used && slot->wd > 0)
-		octopus_del_watch(poll, slot->wd);
+		octopus_del_watch_locked(poll, slot->wd);
 	slot->wd = wd;
 	slot->callback = callback;
 	slot->userdata = userdata;
@@ -104,24 +104,33 @@ end:
 	return ret;
 }
 
+void octopus_monitor_delete_locked(octopus_t *poll, int fd)
+{
+	struct octopus_fd_evt *slot = &poll->fds.arr[fd];
+
+	/* Fails if the fd was already closed, the slot is freed anyway. */
+	if (slot->wd > 0)
+		octopus_del_watch_locked(poll, slot->wd);
+	else
+		epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL);
+	if (slot->kind != OCTOPUS_FD_USER)
+		close(fd);
+	slot->used = 0;
+}
+
 int octopus_monitor_delete(octopus_t *poll, int fd)
 {
-	struct octopus_fd_evt *slot;
 	int ret = -1;
 
 	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
 	if ((size_t)fd < poll->fds.rsize && poll->fds.arr[fd].used) {
-		slot = &poll->fds.arr[fd];
-		/* Fails if the fd was already closed, the slot is freed anyway. */
-		if (slot->wd > 0)
-			octopus_del_watch(poll, slot->wd);
-		else
-			epoll_ctl(poll->epollfd, EPOLL_CTL_DEL, fd, NULL);
-		if (slot->kind != OCTOPUS_FD_USER)
-			close(fd);
-		slot->used = 0;
-		ret = 0;
+		octopus_callback_wait(poll, fd, poll->fds.arr[fd].wd);
+		/* Another thread may have deleted it meanwhile. */
+		if (poll->fds.arr[fd].used) {
+			octopus_monitor_delete_locked(poll, fd);
+			ret = 0;
+		}
 	}
 	pthread_mutex_unlock(&poll->fds_mutex);
 	return ret;

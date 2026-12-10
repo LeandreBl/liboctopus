@@ -54,6 +54,13 @@ int octopus_watch_fd_modify(octopus_t *poll, int fd, int wd, uint32_t mask)
 	return inotify_add_watch(poll->inotifyfd, path, mask) == wd ? 0 : -1;
 }
 
+void octopus_del_watch_locked(octopus_t *poll, int wd)
+{
+	/* Fails if the kernel already dropped it (file deleted). */
+	inotify_rm_watch(poll->inotifyfd, wd);
+	poll->watches.arr[wd].used = 0;
+}
+
 int octopus_del_watch(octopus_t *poll, int wd)
 {
 	int ret = -1;
@@ -61,10 +68,11 @@ int octopus_del_watch(octopus_t *poll, int wd)
 	if (wd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
 	if ((size_t)wd < poll->watches.rsize && poll->watches.arr[wd].used) {
-		/* Fails if the kernel already dropped it (file deleted). */
-		inotify_rm_watch(poll->inotifyfd, wd);
-		poll->watches.arr[wd].used = 0;
-		ret = 0;
+		octopus_callback_wait(poll, -1, wd);
+		if (poll->watches.arr[wd].used) {
+			octopus_del_watch_locked(poll, wd);
+			ret = 0;
+		}
 	}
 	pthread_mutex_unlock(&poll->fds_mutex);
 	return ret;
@@ -88,7 +96,7 @@ static void run_overflow(octopus_t *poll, const struct inotify_event *event)
 static void run_watch(octopus_t *poll, const struct inotify_event *event)
 {
 	struct octopus_watch watch;
-	struct octopus_fd_evt *slot;
+	struct octopus_fd_evt slot;
 
 	if (event->wd == -1 && (event->mask & IN_Q_OVERFLOW)) {
 		run_overflow(poll, event);
@@ -102,15 +110,22 @@ static void run_watch(octopus_t *poll, const struct inotify_event *event)
 	if (event->mask & IN_IGNORED)
 		poll->watches.arr[event->wd].used = 0;
 	if (watch.fd < 0) {
-		if (watch.callback != NULL)
-			watch.callback(poll, event, watch.userdata);
+		if (watch.callback == NULL)
+			return;
+		octopus_callback_begin(poll, -1, event->wd);
+		watch.callback(poll, event, watch.userdata);
+		octopus_callback_end(poll);
 		return;
 	}
-	slot = &poll->fds.arr[watch.fd];
-	if (event->mask & IN_IGNORED)
-		slot->wd = 0;
-	else if (slot->callback != NULL)
-		slot->callback(poll, watch.fd, event->mask, slot->userdata);
+	/* A copy: the callback may grow (move) the fd table. */
+	slot = poll->fds.arr[watch.fd];
+	if (event->mask & IN_IGNORED) {
+		poll->fds.arr[watch.fd].wd = 0;
+	} else if (slot.callback != NULL) {
+		octopus_callback_begin(poll, watch.fd, event->wd);
+		slot.callback(poll, watch.fd, event->mask, slot.userdata);
+		octopus_callback_end(poll);
+	}
 }
 
 void octopus_watch_dispatch(octopus_t *poll)

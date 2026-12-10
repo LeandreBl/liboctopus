@@ -40,7 +40,7 @@ clist and lvector checkouts in `~/clist` and `~/lvector` (override with
   (`octopus_add_process`, pidfd, deleted once exited);
   `octopus_monitor_delete` closes them;
 - `octopus_add_event` is thread-safe and wakes a blocked `octopus_wait` up;
-- callbacks may add or delete any fd, timer or event, including their own;
+- callbacks run without any octopus lock held; they may add or delete any fd, timer or event, including their own;
 - `octopus_add_delayed_event` returns the timerfd, to pass to
   `octopus_del_delayed_event` (the timer is closed by the delete or by
   `octopus_destroy`);
@@ -122,8 +122,9 @@ end:
 
 - Linux only, kernel >= 5.3 (pidfd);
 - one inotify watch per file or directory (a second one fails);
-- callbacks run under the fd table lock: another thread calling
-  `octopus_monitor_*` waits for the running callback;
+- `octopus_monitor_delete` / `octopus_del_watch` from another thread wait
+  for the fd's running callback (so its userdata can be freed after): don't
+  call them while holding a lock that callback takes;
 - signals given to `octopus_add_signal` must be blocked in every thread,
   and unblocked in a forked child before `exec`;
 - after `fork`, the child must not use the parent's `octopus_t`.

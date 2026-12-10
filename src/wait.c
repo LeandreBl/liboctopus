@@ -8,6 +8,36 @@
 /* ponytail: 64 ready fds per wait, the rest come with the next one. */
 #define MAX_EVENTS 64
 
+void octopus_callback_begin(octopus_t *poll, int fd, int wd)
+{
+	poll->running_fd = fd;
+	poll->running_wd = wd;
+	poll->dispatcher = pthread_self();
+	pthread_mutex_unlock(&poll->fds_mutex);
+}
+
+void octopus_callback_end(octopus_t *poll)
+{
+	pthread_mutex_lock(&poll->fds_mutex);
+	poll->running_fd = -1;
+	poll->running_wd = -1;
+	pthread_cond_broadcast(&poll->callback_done);
+}
+
+void octopus_callback_wait(octopus_t *poll, int fd, int wd)
+{
+	while (((fd >= 0 && poll->running_fd == fd)
+		|| (wd > 0 && poll->running_wd == wd))
+	       && !pthread_equal(poll->dispatcher, pthread_self()))
+		pthread_cond_wait(&poll->callback_done, &poll->fds_mutex);
+}
+
+/* Still the fd that was added with gen (not deleted, maybe re-added). */
+static int same_fd(octopus_t *poll, int fd, uint32_t gen)
+{
+	return poll->fds.arr[fd].used && poll->fds.arr[fd].gen == gen;
+}
+
 static void run_signals(octopus_t *poll, int fd,
 			const struct octopus_fd_evt *evt)
 {
@@ -15,19 +45,25 @@ static void run_signals(octopus_t *poll, int fd,
 		(octopus_signal_callback_t)(void (*)(void))evt->callback;
 	struct signalfd_siginfo info;
 
-	while (read(fd, &info, sizeof(info)) == sizeof(info))
-		if (callback != NULL)
-			callback(poll, &info, evt->userdata);
+	while (same_fd(poll, fd, evt->gen)
+	       && read(fd, &info, sizeof(info)) == sizeof(info)) {
+		if (callback == NULL)
+			continue;
+		octopus_callback_begin(poll, fd, -1);
+		callback(poll, &info, evt->userdata);
+		octopus_callback_end(poll);
+	}
 }
 
-/* Called with fds_mutex held. */
+/* Called with fds_mutex held once. */
 static void run_fd(octopus_t *poll, int fd, uint32_t revents)
 {
 	/* A copy: the callback may grow (move) the fd table. */
 	struct octopus_fd_evt evt = poll->fds.arr[fd];
 	uint64_t counter;
 
-	if (!(revents & (evt.on_event | EPOLLHUP | EPOLLERR)))
+	revents &= evt.on_event | EPOLLHUP | EPOLLERR;
+	if (!revents)
 		return;
 	if (evt.kind == OCTOPUS_FD_INOTIFY) {
 		octopus_watch_dispatch(poll);
@@ -40,14 +76,14 @@ static void run_fd(octopus_t *poll, int fd, uint32_t revents)
 	if (evt.kind == OCTOPUS_FD_COUNTER
 	    && read(fd, &counter, sizeof(counter)) != sizeof(counter))
 		return;
-	if (evt.callback != NULL)
-		evt.callback(poll, fd,
-			     revents & (evt.on_event | EPOLLHUP | EPOLLERR),
-			     evt.userdata);
+	if (evt.callback != NULL) {
+		octopus_callback_begin(poll, fd, -1);
+		evt.callback(poll, fd, revents, evt.userdata);
+		octopus_callback_end(poll);
+	}
 	/* Unless its callback did, or deleted it and reused the fd. */
-	if (evt.kind == OCTOPUS_FD_PROCESS && poll->fds.arr[fd].used
-	    && poll->fds.arr[fd].gen == evt.gen)
-		octopus_monitor_delete(poll, fd);
+	if (evt.kind == OCTOPUS_FD_PROCESS && same_fd(poll, fd, evt.gen))
+		octopus_monitor_delete_locked(poll, fd);
 }
 
 static void dispatch(octopus_t *poll, const struct epoll_event *event)

@@ -524,3 +524,77 @@ Test(octopus, inotify_overflow)
 	rmdir(dir);
 	octopus_destroy(&poll);
 }
+
+struct slow_ctx {
+	octopus_t *poll;
+	int fd;
+	int added; /* set by the other thread while the callback runs */
+	int done; /* set when the callback ends */
+	pthread_mutex_t lock;
+	pthread_cond_t cond;
+};
+
+static void slow_cb(octopus_t *poll, int fd, uint32_t events, void *userdata)
+{
+	struct slow_ctx *ctx = userdata;
+	char c;
+
+	(void)poll;
+	(void)events;
+	cr_assert(read(fd, &c, 1) == 1);
+	/* The other thread can add an fd while we run: no lock held. */
+	pthread_mutex_lock(&ctx->lock);
+	while (!ctx->added)
+		pthread_cond_wait(&ctx->cond, &ctx->lock);
+	pthread_mutex_unlock(&ctx->lock);
+	usleep(20000);
+	ctx->done = 1;
+}
+
+static void *add_then_delete(void *userdata)
+{
+	struct slow_ctx *ctx = userdata;
+	int p[2];
+
+	cr_assert(pipe(p) == 0);
+	usleep(10000);
+	cr_assert(octopus_monitor_add(ctx->poll, count_fd, NULL, p[0],
+				      OCTOPUS_EVENT_READ) == 0);
+	pthread_mutex_lock(&ctx->lock);
+	ctx->added = 1;
+	pthread_cond_signal(&ctx->cond);
+	pthread_mutex_unlock(&ctx->lock);
+	/* Waits for the running callback: its userdata stays valid. */
+	cr_assert(octopus_monitor_delete(ctx->poll, ctx->fd) == 0);
+	cr_assert(ctx->done == 1);
+	cr_assert(octopus_monitor_delete(ctx->poll, p[0]) == 0);
+	close(p[0]);
+	close(p[1]);
+	return NULL;
+}
+
+Test(octopus, callbacks_unlocked)
+{
+	octopus_t poll;
+	struct slow_ctx ctx = {.poll = &poll};
+	pthread_t thread;
+	int p[2];
+
+	pthread_mutex_init(&ctx.lock, NULL);
+	pthread_cond_init(&ctx.cond, NULL);
+	cr_assert(octopus_create(&poll) == 0);
+	cr_assert(pipe(p) == 0);
+	ctx.fd = p[0];
+	cr_assert(octopus_monitor_add(&poll, slow_cb, &ctx, p[0],
+				      OCTOPUS_EVENT_READ) == 0);
+	cr_assert(write(p[1], "x", 1) == 1);
+	cr_assert(pthread_create(&thread, NULL, add_then_delete, &ctx) == 0);
+	cr_assert(octopus_wait(&poll, -1) == 0 && ctx.done == 1);
+	pthread_join(thread, NULL);
+	cr_assert(octopus_monitor_delete(&poll, p[0]) == -1);
+	close(p[0]);
+	close(p[1]);
+	octopus_destroy(&poll);
+	pthread_cond_destroy(&ctx.cond);
+	pthread_mutex_destroy(&ctx.lock);
+}
