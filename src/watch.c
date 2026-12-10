@@ -70,11 +70,30 @@ int octopus_del_watch(octopus_t *poll, int wd)
 	return ret;
 }
 
+static void run_watch(octopus_t *poll, const struct inotify_event *event);
+
+/* The kernel queue overflowed, events were lost: every watch is told. */
+static void run_overflow(octopus_t *poll, const struct inotify_event *event)
+{
+	struct inotify_event copy = *event;
+
+	for (size_t wd = 1; wd < poll->watches.rsize; ++wd) {
+		if (!poll->watches.arr[wd].used)
+			continue;
+		copy.wd = (int)wd;
+		run_watch(poll, &copy);
+	}
+}
+
 static void run_watch(octopus_t *poll, const struct inotify_event *event)
 {
 	struct octopus_watch watch;
 	struct octopus_fd_evt *slot;
 
+	if (event->wd == -1 && (event->mask & IN_Q_OVERFLOW)) {
+		run_overflow(poll, event);
+		return;
+	}
 	if (event->wd < 0 || (size_t)event->wd >= poll->watches.rsize
 	    || !poll->watches.arr[event->wd].used)
 		return;

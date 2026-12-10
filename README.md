@@ -20,6 +20,16 @@ clist and lvector checkouts in `~/clist` and `~/lvector` (override with
   that changed (a GPIO `value`, `/proc/self/mounts`: `lseek` to 0 and read
   it again), or TCP urgent data (`send(..., MSG_OOB)` on the other side,
   `recv(fd, &c, 1, MSG_OOB)` to read the byte);
+- a callback must consume what made its fd ready, or it runs again on
+  every wait (level-triggered, like epoll): `OCTOPUS_EVENT_EDGE` only calls
+  on new data (read until `EAGAIN`), `OCTOPUS_EVENT_ONESHOT` calls once
+  until `octopus_monitor_modify` rearms it;
+- an fd closed without `octopus_monitor_delete` is replaced when its number
+  is monitored again;
+- `octopus_wait` from a callback fails (`EDEADLK`); from another thread
+  during a wait, it waits for it to end;
+- the inotify queue overflowing (events lost) is reported to every watch
+  with `OCTOPUS_FILE_Q_OVERFLOW`;
 - `octopus_monitor_modify` changes the events of a monitored fd or file
   (e.g. READ to WRITE while output is pending);
 - `octopus_add_watch` watches a path with an `octopus_file_event` mask, the callback
@@ -107,3 +117,13 @@ end:
 	return 0;
 }
 ```
+
+## Limits
+
+- Linux only, kernel >= 5.3 (pidfd);
+- one inotify watch per file or directory (a second one fails);
+- callbacks run under the fd table lock: another thread calling
+  `octopus_monitor_*` waits for the running callback;
+- signals given to `octopus_add_signal` must be blocked in every thread,
+  and unblocked in a forked child before `exec`;
+- after `fork`, the child must not use the parent's `octopus_t`.

@@ -38,6 +38,14 @@ enum octopus_event {
 	 */
 	OCTOPUS_EVENT_PRIORITY = EPOLLPRI,
 	OCTOPUS_EVENT_PEER_CLOSED = EPOLLRDHUP, /* socket: peer shut writing */
+	/*
+	 * Edge-triggered: the callback runs when new data arrives, not while
+	 * some is left. It must read until EAGAIN (non-blocking fd), or the
+	 * rest waits for the next arrival.
+	 */
+	OCTOPUS_EVENT_EDGE = EPOLLET,
+	/* Disabled after one callback, until octopus_monitor_modify. */
+	OCTOPUS_EVENT_ONESHOT = EPOLLONESHOT,
 	/* Always reported, no need to ask for them */
 	OCTOPUS_EVENT_HANGUP = EPOLLHUP,
 	OCTOPUS_EVENT_ERROR = EPOLLERR,
@@ -120,6 +128,9 @@ struct octopus_fd_evt {
 struct loctopus_s {
 	clist(struct octopus_evt) * events; /* pending, run by the next wait */
 	int waiting; /* a wait is blocked: add_event must wake it up */
+	int in_wait; /* octopus_wait running, in thread waiter */
+	pthread_t waiter;
+	pthread_mutex_t wait_mutex; /* one octopus_wait at a time */
 	int wakefd; /* eventfd for that */
 	pthread_mutex_t events_mutex;
 
@@ -190,6 +201,11 @@ int octopus_monitor_modify(octopus_t *poll, int fd, uint32_t on_event);
 /* Also closes the fds octopus created (timers, signals, processes). */
 int octopus_monitor_delete(octopus_t *poll, int fd);
 
+/*
+ * Runs the callbacks of the ready fds, then the pending events. timeout in
+ * ms, -1: no timeout. Called from another thread during a wait, it waits
+ * for it to end; from a callback, it fails (errno EDEADLK).
+ */
 int octopus_wait(octopus_t *poll, long timeout);
 
 void octopus_destroy(octopus_t *poll);

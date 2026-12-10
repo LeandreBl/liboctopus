@@ -1,4 +1,5 @@
 #include <criterion/criterion.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
@@ -383,5 +384,143 @@ Test(octopus, modify)
 	unlink(path);
 	close(p[0]);
 	close(p[1]);
+	octopus_destroy(&poll);
+}
+
+static void read_one(octopus_t *poll, int fd, uint32_t events, void *userdata)
+{
+	char c;
+
+	(void)poll;
+	(void)events;
+	(void)userdata;
+	calls[fd]++;
+	cr_assert(read(fd, &c, 1) == 1);
+}
+
+Test(octopus, edge_and_oneshot)
+{
+	octopus_t poll;
+	int e[2];
+	int o[2];
+
+	cr_assert(octopus_create(&poll) == 0);
+	cr_assert(pipe(e) == 0 && pipe(o) == 0);
+	memset(calls, 0, sizeof(calls));
+	/* Edge: data left unread doesn't call again until new data. */
+	cr_assert(octopus_monitor_add(&poll, read_one, NULL, e[0],
+				      OCTOPUS_EVENT_READ | OCTOPUS_EVENT_EDGE)
+		  == 0);
+	cr_assert(write(e[1], "ab", 2) == 2);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[e[0]] == 1);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[e[0]] == 1);
+	cr_assert(write(e[1], "c", 1) == 1);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[e[0]] == 2);
+
+	/* Oneshot: disabled after one callback, monitor_modify rearms. */
+	cr_assert(octopus_monitor_add(&poll, read_one, NULL, o[0],
+				      OCTOPUS_EVENT_READ
+					      | OCTOPUS_EVENT_ONESHOT) == 0);
+	cr_assert(write(o[1], "ab", 2) == 2);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[o[0]] == 1);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[o[0]] == 1);
+	cr_assert(octopus_monitor_modify(&poll, o[0], OCTOPUS_EVENT_READ
+					 | OCTOPUS_EVENT_ONESHOT) == 0);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[o[0]] == 2);
+	for (int i = 0; i < 2; ++i) {
+		close(e[i]);
+		close(o[i]);
+	}
+	octopus_destroy(&poll);
+}
+
+static void nested_wait(octopus_t *poll, void *userdata)
+{
+	(void)userdata;
+	cr_assert(octopus_wait(poll, 0) == -1 && errno == EDEADLK);
+	norder = 42;
+}
+
+static void *wait_in_thread(void *poll)
+{
+	cr_assert(octopus_wait(poll, 50) == 0);
+	return NULL;
+}
+
+Test(octopus, wait_guard)
+{
+	octopus_t poll;
+	pthread_t thread;
+
+	cr_assert(octopus_create(&poll) == 0);
+	norder = 0;
+	cr_assert(octopus_add_event(&poll, nested_wait, NULL) == 0);
+	cr_assert(octopus_wait(&poll, 0) == 0 && norder == 42);
+	/* Two threads: one waits for the other, no crash. */
+	cr_assert(pthread_create(&thread, NULL, wait_in_thread, &poll) == 0);
+	cr_assert(octopus_wait(&poll, 50) == 0);
+	pthread_join(thread, NULL);
+	octopus_destroy(&poll);
+}
+
+Test(octopus, closed_without_delete)
+{
+	octopus_t poll;
+	int a[2];
+	int b[2];
+
+	cr_assert(octopus_create(&poll) == 0);
+	memset(calls, 0, sizeof(calls));
+	cr_assert(pipe(a) == 0);
+	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, a[0],
+				      OCTOPUS_EVENT_READ) == 0);
+	close(a[0]);
+	close(a[1]);
+	/* The new pipe reuses the numbers: the stale slot is replaced. */
+	cr_assert(pipe(b) == 0 && b[0] == a[0]);
+	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, b[0],
+				      OCTOPUS_EVENT_READ) == 0);
+	cr_assert(write(b[1], "x", 1) == 1);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[b[0]] == 1);
+	close(b[0]);
+	close(b[1]);
+	octopus_destroy(&poll);
+}
+
+static void overflow_cb(octopus_t *poll, const struct inotify_event *event,
+			void *userdata)
+{
+	(void)poll;
+	if (event->mask & OCTOPUS_FILE_Q_OVERFLOW)
+		++*(int *)userdata;
+}
+
+Test(octopus, inotify_overflow)
+{
+	octopus_t poll;
+	char dir[] = "/tmp/octopus_overflow_XXXXXX";
+	char path[64];
+	FILE *limit = fopen("/proc/sys/fs/inotify/max_queued_events", "r");
+	int max = 16384;
+	int overflows = 0;
+
+	if (limit != NULL) {
+		cr_assert(fscanf(limit, "%d", &max) == 1);
+		fclose(limit);
+	}
+	cr_assert(mkdtemp(dir) != NULL);
+	cr_assert(octopus_create(&poll) == 0);
+	cr_assert(octopus_add_watch(&poll, overflow_cb, &overflows, dir,
+				    OCTOPUS_FILE_CREATE | OCTOPUS_FILE_DELETE)
+		  > 0);
+	snprintf(path, sizeof(path), "%s/f", dir);
+	/* Two events per loop, more than the kernel queue holds. */
+	for (int i = 0; i <= max / 2; ++i) {
+		close(open(path, O_WRONLY | O_CREAT, 0600));
+		unlink(path);
+	}
+	cr_assert(octopus_wait(&poll, 1000) == 0);
+	cr_assert(overflows == 1);
+	rmdir(dir);
 	octopus_destroy(&poll);
 }

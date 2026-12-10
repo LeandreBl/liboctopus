@@ -30,29 +30,40 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 	struct octopus_fd_evt *slot;
 	struct epoll_event epevent = {.events = on_event};
 	int ret = -1;
+	int wd = 0;
 
 	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
 		return -1;
 	if (octopus_grow_table(poll->fds, (size_t)fd) == -1)
 		goto end;
 	slot = &poll->fds.arr[fd];
-	if (slot->used)
+	/* Octopus' own fds are open as long as they are used. */
+	if (slot->used && slot->kind != OCTOPUS_FD_USER)
 		goto end;
 	epevent.data.u64 = (uint64_t)(slot->gen + 1) << 32 | (uint32_t)fd;
-	slot->wd = 0;
 	if (on_event == OCTOPUS_EVENT_DEFAULT)
 		epevent.events = OCTOPUS_EVENT_READ;
+	/*
+	 * A used slot: still registered in epoll (EEXIST) is an error, else the
+	 * fd was closed without delete and its number reused: replaced. A file
+	 * can't be told apart: its watch is always replaced.
+	 */
 	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1) {
 		if (errno != EPERM)
 			goto end;
+		if (slot->used && slot->wd > 0) {
+			octopus_del_watch(poll, slot->wd);
+			slot->used = 0;
+		}
 		if (on_event == OCTOPUS_EVENT_DEFAULT)
 			on_event = OCTOPUS_FILE_CHANGES;
-		slot->wd = octopus_watch_fd(poll, fd, on_event);
-		if (slot->wd == -1) {
-			slot->wd = 0;
+		wd = octopus_watch_fd(poll, fd, on_event);
+		if (wd == -1)
 			goto end;
-		}
 	}
+	if (slot->used && slot->wd > 0)
+		octopus_del_watch(poll, slot->wd);
+	slot->wd = wd;
 	slot->callback = callback;
 	slot->userdata = userdata;
 	slot->on_event = on_event != OCTOPUS_EVENT_DEFAULT ? on_event

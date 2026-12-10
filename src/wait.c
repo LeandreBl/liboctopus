@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -105,15 +106,39 @@ static void process_events(octopus_t *poll)
 	}
 }
 
+static void set_in_wait(octopus_t *poll, int in_wait)
+{
+	pthread_mutex_lock(&poll->events_mutex);
+	poll->in_wait = in_wait;
+	poll->waiter = pthread_self();
+	pthread_mutex_unlock(&poll->events_mutex);
+}
+
 int octopus_wait(octopus_t *poll, long timeout)
 {
+	int ret = 0;
+
+	pthread_mutex_lock(&poll->events_mutex);
+	if (poll->in_wait && pthread_equal(poll->waiter, pthread_self())) {
+		pthread_mutex_unlock(&poll->events_mutex);
+		errno = EDEADLK;
+		return -1;
+	}
+	pthread_mutex_unlock(&poll->events_mutex);
+	pthread_mutex_lock(&poll->wait_mutex);
+	set_in_wait(poll, 1);
 	pthread_mutex_lock(&poll->events_mutex);
 	if (poll->events != NULL)
 		timeout = 0;
 	poll->waiting = timeout != 0;
 	pthread_mutex_unlock(&poll->events_mutex);
-	if (process_fd(poll, (int)timeout) == -1)
-		return -1;
-	process_events(poll);
-	return 0;
+	if (timeout > INT_MAX)
+		timeout = INT_MAX;
+	if (process_fd(poll, timeout < 0 ? -1 : (int)timeout) == -1)
+		ret = -1;
+	else
+		process_events(poll);
+	set_in_wait(poll, 0);
+	pthread_mutex_unlock(&poll->wait_mutex);
+	return ret;
 }
