@@ -290,8 +290,9 @@ Test(octopus, files)
 	memset(calls, 0, sizeof(calls));
 
 	/* epoll refuses regular files: inotify reports their changes. */
-	/* 0: the default, OCTOPUS_FILE_CHANGES for a file. */
-	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, file, 0) == 0);
+	/* The default for a file: OCTOPUS_FILE_CHANGES. */
+	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, file,
+				      OCTOPUS_EVENT_DEFAULT) == 0);
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[file] == 0);
 	cr_assert(write(file, "x", 1) == 1);
 	cr_assert(octopus_wait(&poll, 1000) == 0 && calls[file] == 1);

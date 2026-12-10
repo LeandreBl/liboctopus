@@ -12,8 +12,8 @@ clist and lvector checkouts in `~/clist` and `~/lvector` (override with
   (inotify: `OCTOPUS_FILE_MODIFY | OCTOPUS_FILE_CREATE`...,
   `OCTOPUS_FILE_CHANGES` for any change), the callback runs on each event;
 - fd callbacks get what happened (`events`): `OCTOPUS_EVENT_READ`,
-  `WRITE`, `HANGUP`, `ERROR`... or the inotify mask for a file; an
-  `on_event` of 0 picks the default (`READ`, `OCTOPUS_FILE_CHANGES` for a
+  `WRITE`, `HANGUP`, `ERROR`... or the inotify mask for a file; 
+  `OCTOPUS_EVENT_DEFAULT` picks the default (`READ`, `OCTOPUS_FILE_CHANGES` for a
   file); timers, signals and processes need none;
 - `octopus_monitor_modify` changes the events of a monitored fd or file
   (e.g. READ to WRITE while output is pending);

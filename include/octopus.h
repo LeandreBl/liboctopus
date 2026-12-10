@@ -25,6 +25,8 @@ typedef octopus_fd_callback_t octopus_delay_callback_t;
 
 /* For sockets, pipes, ttys, eventfd... (epoll), to combine with |. */
 enum octopus_event {
+	/* READ, or OCTOPUS_FILE_CHANGES for a regular file or a directory */
+	OCTOPUS_EVENT_DEFAULT = 0,
 	OCTOPUS_EVENT_READ = EPOLLIN,
 	OCTOPUS_EVENT_WRITE = EPOLLOUT,
 	OCTOPUS_EVENT_PRIORITY = EPOLLPRI, /* out-of-band data */
@@ -166,7 +168,7 @@ int octopus_del_watch(octopus_t *poll, int wd);
  * Any fd: socket, pipe, tty, inotify, eventfd... with on_event an
  * octopus_event mask. For a regular file or a directory (that epoll
  * refuses), on_event is an octopus_file_event mask instead, callback runs
- * once per inotify event. 0 picks the default: OCTOPUS_EVENT_READ, or
+ * once per inotify event. OCTOPUS_EVENT_DEFAULT: OCTOPUS_EVENT_READ, or
  * OCTOPUS_FILE_CHANGES (any change) for a file or a directory.
  */
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
