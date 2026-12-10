@@ -17,9 +17,44 @@ typedef void (*octopus_fd_callback_t)(octopus_t *poll, int fd, void *userdata);
 typedef void (*octopus_delay_callback_t)(octopus_t *poll, int timerfd,
 					 void *userdata);
 
+/* For sockets, pipes, ttys, eventfd... (epoll). */
 enum octopus_event {
 	OCTOPUS_EVENT_READ = EPOLLIN,
 	OCTOPUS_EVENT_WRITE = EPOLLOUT,
+};
+
+/* For regular files and directories (inotify), to combine with |. */
+enum octopus_file_event {
+	/* Events */
+	OCTOPUS_FILE_ACCESS = IN_ACCESS, /* read */
+	OCTOPUS_FILE_MODIFY = IN_MODIFY, /* written */
+	OCTOPUS_FILE_ATTRIB = IN_ATTRIB, /* permissions, timestamps, links */
+	OCTOPUS_FILE_CLOSE_WRITE = IN_CLOSE_WRITE,
+	OCTOPUS_FILE_CLOSE_NOWRITE = IN_CLOSE_NOWRITE,
+	OCTOPUS_FILE_CLOSE = IN_CLOSE,
+	OCTOPUS_FILE_OPEN = IN_OPEN,
+	OCTOPUS_FILE_MOVED_FROM = IN_MOVED_FROM, /* entry moved out of dir */
+	OCTOPUS_FILE_MOVED_TO = IN_MOVED_TO, /* entry moved into dir */
+	OCTOPUS_FILE_MOVE = IN_MOVE,
+	OCTOPUS_FILE_CREATE = IN_CREATE, /* entry created in dir */
+	OCTOPUS_FILE_DELETE = IN_DELETE, /* entry deleted from dir */
+	OCTOPUS_FILE_DELETE_SELF = IN_DELETE_SELF,
+	OCTOPUS_FILE_MOVE_SELF = IN_MOVE_SELF,
+	OCTOPUS_FILE_ALL = IN_ALL_EVENTS,
+	/* Every change, without reads, opens and closes without write. */
+	OCTOPUS_FILE_CHANGES = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVE
+			       | IN_CREATE | IN_DELETE | IN_DELETE_SELF
+			       | IN_MOVE_SELF,
+	/* Options */
+	OCTOPUS_FILE_ONLYDIR = IN_ONLYDIR, /* fail if not a directory */
+	OCTOPUS_FILE_DONT_FOLLOW = IN_DONT_FOLLOW, /* path: not the link target */
+	OCTOPUS_FILE_EXCL_UNLINK = IN_EXCL_UNLINK, /* skip unlinked entries */
+	OCTOPUS_FILE_ONESHOT = IN_ONESHOT, /* one event, then removed */
+	/* Only in the received event->mask */
+	OCTOPUS_FILE_ISDIR = IN_ISDIR, /* the entry is a directory */
+	OCTOPUS_FILE_IGNORED = IN_IGNORED, /* watch removed */
+	OCTOPUS_FILE_UNMOUNT = IN_UNMOUNT, /* filesystem unmounted */
+	OCTOPUS_FILE_Q_OVERFLOW = IN_Q_OVERFLOW, /* events were lost */
 };
 
 typedef void (*octopus_watch_callback_t)(octopus_t *poll,
@@ -55,7 +90,7 @@ struct octopus_watch {
 struct octopus_fd_evt {
 	octopus_fd_callback_t callback; /* cast back by kind */
 	void *userdata;
-	enum octopus_event on_event;
+	uint32_t on_event; /* octopus_event, octopus_file_event for files */
 	enum octopus_fd_kind kind;
 	uint32_t gen; /* bumped on each add, drops events of a reused fd */
 	int used;
@@ -106,8 +141,8 @@ int octopus_add_process(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, pid_t pid);
 
 /*
- * Calls callback for each inotify event (mask: IN_MODIFY, IN_CREATE...) on
- * path, a file or a directory. Returns the watch descriptor, to delete with
+ * Calls callback for each inotify event (mask: octopus_file_event, e.g.
+ * OCTOPUS_FILE_MODIFY | OCTOPUS_FILE_CREATE) on path, a file or a directory. Returns the watch descriptor, to delete with
  * octopus_del_watch; -1 on error, also when the inode is already watched
  * (by a watch or a monitored file).
  */
@@ -117,12 +152,13 @@ int octopus_add_watch(octopus_t *poll, octopus_watch_callback_t callback,
 int octopus_del_watch(octopus_t *poll, int wd);
 
 /*
- * Any fd: socket, pipe, tty, inotify, eventfd... For a regular file or a
- * directory (that epoll refuses), callback runs when it changes: written,
- * attributes, entries created, deleted or moved, itself deleted or moved.
+ * Any fd: socket, pipe, tty, inotify, eventfd... with on_event an
+ * octopus_event. For a regular file or a directory (that epoll refuses),
+ * on_event is an octopus_file_event mask instead (OCTOPUS_FILE_CHANGES:
+ * any change), callback runs once per inotify event.
  */
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
-			void *userdata, int fd, enum octopus_event on_event);
+			void *userdata, int fd, uint32_t on_event);
 
 /* Also closes the fds octopus created (timers, signals, processes). */
 int octopus_monitor_delete(octopus_t *poll, int fd);

@@ -255,7 +255,8 @@ static void watch_cb(octopus_t *poll, const struct inotify_event *event,
 		     void *userdata)
 {
 	(void)poll;
-	if ((event->mask & IN_CREATE) && strcmp(event->name, "new") == 0)
+	if ((event->mask & OCTOPUS_FILE_CREATE)
+	    && strcmp(event->name, "new") == 0)
 		++*(int *)userdata;
 }
 
@@ -277,17 +278,18 @@ Test(octopus, files)
 
 	/* epoll refuses regular files: inotify reports their changes. */
 	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, file,
-				   OCTOPUS_EVENT_READ) == 0);
+				   OCTOPUS_FILE_CHANGES) == 0);
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[file] == 0);
 	cr_assert(write(file, "x", 1) == 1);
 	cr_assert(octopus_wait(&poll, 1000) == 0 && calls[file] == 1);
 	/* Reading it (count_fd does) is not a change. */
 	cr_assert(octopus_wait(&poll, 0) == 0 && calls[file] == 1);
 	/* Same inode twice: refused. */
-	cr_assert(octopus_add_watch(&poll, watch_cb, &created, path, IN_MODIFY)
-	       == -1);
+	cr_assert(octopus_add_watch(&poll, watch_cb, &created, path,
+				    OCTOPUS_FILE_MODIFY) == -1);
 
-	wd = octopus_add_watch(&poll, watch_cb, &created, dir, IN_CREATE);
+	wd = octopus_add_watch(&poll, watch_cb, &created, dir,
+			       OCTOPUS_FILE_CREATE | OCTOPUS_FILE_ONLYDIR);
 	cr_assert(wd > 0);
 	snprintf(path, sizeof(path), "%s/new", dir);
 	close(open(path, O_WRONLY | O_CREAT, 0600));

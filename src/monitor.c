@@ -25,7 +25,7 @@ int octopus_grow(void **arr, size_t *size, size_t elem, size_t index)
 }
 
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
-			void *userdata, int fd, enum octopus_event on_event)
+			void *userdata, int fd, uint32_t on_event)
 {
 	struct octopus_fd_evt *slot;
 	struct epoll_event epevent = {.events = on_event};
@@ -43,7 +43,7 @@ int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 	if (epoll_ctl(poll->epollfd, EPOLL_CTL_ADD, fd, &epevent) == -1) {
 		if (errno != EPERM)
 			goto end;
-		slot->wd = octopus_watch_fd(poll, fd);
+		slot->wd = octopus_watch_fd(poll, fd, on_event);
 		if (slot->wd == -1) {
 			slot->wd = 0;
 			goto end;

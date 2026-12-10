@@ -4,10 +4,6 @@
 
 #include "internal.h"
 
-#define FILE_CHANGES                                                          \
-	(IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE | IN_MOVE | IN_CREATE           \
-	 | IN_DELETE | IN_DELETE_SELF | IN_MOVE_SELF)
-
 /* ponytail: IN_MASK_CREATE, one watch per inode (the kernel merges them). */
 static int add_watch(octopus_t *poll, octopus_watch_callback_t callback,
 		     void *userdata, const char *path, uint32_t mask, int fd)
@@ -40,13 +36,13 @@ int octopus_add_watch(octopus_t *poll, octopus_watch_callback_t callback,
 	return add_watch(poll, callback, userdata, path, mask, -1);
 }
 
-int octopus_watch_fd(octopus_t *poll, int fd)
+int octopus_watch_fd(octopus_t *poll, int fd, uint32_t mask)
 {
 	char path[64];
 
 	/* inotify wants a path: this one resolves to the fd's file. */
 	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
-	return add_watch(poll, NULL, NULL, path, FILE_CHANGES, fd);
+	return add_watch(poll, NULL, NULL, path, mask, fd);
 }
 
 int octopus_del_watch(octopus_t *poll, int wd)
