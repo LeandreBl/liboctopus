@@ -160,6 +160,12 @@ int octopus_del_watch(octopus_t *poll, int wd);
 int octopus_monitor_add(octopus_t *poll, octopus_fd_callback_t callback,
 			void *userdata, int fd, uint32_t on_event);
 
+/*
+ * Changes the events of a monitored fd (on_event as for monitor_add), e.g.
+ * READ to WRITE while output is pending. -1 for fds octopus created.
+ */
+int octopus_monitor_modify(octopus_t *poll, int fd, uint32_t on_event);
+
 /* Also closes the fds octopus created (timers, signals, processes). */
 int octopus_monitor_delete(octopus_t *poll, int fd);
 

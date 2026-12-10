@@ -330,3 +330,42 @@ Test(octopus, thread_wakeup)
 	pthread_join(thread, NULL);
 	octopus_destroy(&poll);
 }
+
+Test(octopus, modify)
+{
+	octopus_t poll;
+	char path[] = "/tmp/octopus_modify_XXXXXX";
+	int p[2];
+	int file;
+
+	cr_assert(octopus_create(&poll) == 0);
+	cr_assert(pipe(p) == 0);
+	memset(calls, 0, sizeof(calls));
+	/* The write end of an empty pipe: writable, never readable. */
+	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, p[1],
+				      OCTOPUS_EVENT_READ) == 0);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[p[1]] == 0);
+	cr_assert(octopus_monitor_modify(&poll, p[1], OCTOPUS_EVENT_WRITE) == 0);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[p[1]] == 1);
+	cr_assert(octopus_monitor_modify(&poll, p[0], OCTOPUS_EVENT_READ) == -1);
+
+	/* A file: from attributes only to writes. */
+	file = mkstemp(path);
+	cr_assert(file >= 0);
+	cr_assert(octopus_monitor_add(&poll, count_fd, NULL, file,
+				      OCTOPUS_FILE_ATTRIB) == 0);
+	cr_assert(write(file, "x", 1) == 1);
+	cr_assert(octopus_wait(&poll, 0) == 0 && calls[file] == 0);
+	cr_assert(octopus_monitor_modify(&poll, file, OCTOPUS_FILE_MODIFY) == 0);
+	cr_assert(write(file, "x", 1) == 1);
+	cr_assert(octopus_wait(&poll, 1000) == 0 && calls[file] == 1);
+
+	/* Not for the fds octopus owns. */
+	cr_assert(octopus_monitor_modify(&poll, poll.wakefd,
+					 OCTOPUS_EVENT_WRITE) == -1);
+	close(file);
+	unlink(path);
+	close(p[0]);
+	close(p[1]);
+	octopus_destroy(&poll);
+}

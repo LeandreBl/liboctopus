@@ -11,6 +11,8 @@ clist and lvector checkouts in `~/clist` and `~/lvector` (override with
   directory, that epoll refuses, pass an `octopus_file_event` mask instead
   (inotify: `OCTOPUS_FILE_MODIFY | OCTOPUS_FILE_CREATE`...,
   `OCTOPUS_FILE_CHANGES` for any change), the callback runs on each event;
+- `octopus_monitor_modify` changes the events of a monitored fd or file
+  (e.g. READ to WRITE while output is pending);
 - `octopus_add_watch` watches a path with an `octopus_file_event` mask, the callback
   gets each `struct inotify_event` (`octopus_del_watch` to stop); one watch
   per inode;

@@ -45,6 +45,15 @@ int octopus_watch_fd(octopus_t *poll, int fd, uint32_t mask)
 	return add_watch(poll, NULL, NULL, path, mask, fd);
 }
 
+int octopus_watch_fd_modify(octopus_t *poll, int fd, int wd, uint32_t mask)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+	/* Same inode without IN_MASK_CREATE: the kernel replaces the mask. */
+	return inotify_add_watch(poll->inotifyfd, path, mask) == wd ? 0 : -1;
+}
+
 int octopus_del_watch(octopus_t *poll, int wd)
 {
 	int ret = -1;

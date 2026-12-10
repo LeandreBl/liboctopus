@@ -61,6 +61,30 @@ end:
 	return ret;
 }
 
+int octopus_monitor_modify(octopus_t *poll, int fd, uint32_t on_event)
+{
+	struct octopus_fd_evt *slot;
+	struct epoll_event epevent = {.events = on_event};
+	int ret = -1;
+
+	if (fd < 0 || pthread_mutex_lock(&poll->fds_mutex) != 0)
+		return -1;
+	if ((size_t)fd >= poll->fds.rsize || !poll->fds.arr[fd].used
+	    || poll->fds.arr[fd].kind != OCTOPUS_FD_USER)
+		goto end;
+	slot = &poll->fds.arr[fd];
+	epevent.data.u64 = (uint64_t)slot->gen << 32 | (uint32_t)fd;
+	if (slot->wd > 0)
+		ret = octopus_watch_fd_modify(poll, fd, slot->wd, on_event);
+	else
+		ret = epoll_ctl(poll->epollfd, EPOLL_CTL_MOD, fd, &epevent);
+	if (ret == 0)
+		slot->on_event = on_event;
+end:
+	pthread_mutex_unlock(&poll->fds_mutex);
+	return ret;
+}
+
 int octopus_monitor_delete(octopus_t *poll, int fd)
 {
 	struct octopus_fd_evt *slot;
