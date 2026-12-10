@@ -2,7 +2,7 @@
 
 requires lvector, clist
 
-`make tests_run` builds and runs the tests (ASan + UBSan); it expects the
+`make tests_run` builds and runs the tests (criterion, ASan + UBSan); it expects the
 clist and lvector checkouts in `~/clist` and `~/lvector` (override with
 `make tests_run CLIST=... LVECTOR=...`).
 

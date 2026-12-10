@@ -47,13 +47,13 @@ $(NAME): $(OBJS)
 
 tests_run: CFLAGS += -g -fsanitize=address,undefined -pthread
 tests_run:
-	$(CC) $(CFLAGS) $(TESTS_SRCS) -lpthread -o $@
+	$(CC) $(CFLAGS) $(TESTS_SRCS) -lcriterion -lpthread -o $@
 	./$@
 	@$(RM) $@
 
 val_run: CFLAGS += -g3
 val_run:
-	$(CC) $(CFLAGS) $(TESTS_SRCS) -lpthread -o $@
+	$(CC) $(CFLAGS) $(TESTS_SRCS) -lcriterion -lpthread -o $@
 	valgrind --error-exitcode=1 --leak-check=full --quiet ./$@
 	@$(RM) $@
 
